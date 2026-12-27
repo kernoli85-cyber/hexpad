@@ -569,7 +569,12 @@ fn add_to_recent_docs(_path: &std::path::Path) {}
 #[command]
 fn open_file() -> Result<Option<FilePayload>, String> {
     let Some(path) = rfd::FileDialog::new()
-        .add_filter("Text & code", &["txt","md","markdown","json","csv","log","ini","cfg","conf","xml","yml","yaml","toml","js","ts","tsx","jsx","rs","py","c","cpp","h","hpp","cs","go","java","html","htm","css","scss","sh","bat","ps1","sql"])
+        .add_filter("All Supported", &["txt","md","markdown","json","csv","log","ini","cfg","conf","xml","yml","yaml","toml","js","ts","tsx","jsx","rs","py","c","cpp","h","hpp","cs","go","java","html","htm","css","scss","sh","bat","ps1","sql","pdf","docx","xlsx","sqlite","sqlite3","db","db3","zip","tar","gz","tgz"])
+        .add_filter("Text & Code", &["txt","md","markdown","json","csv","log","ini","cfg","conf","xml","yml","yaml","toml","js","ts","tsx","jsx","rs","py","c","cpp","h","hpp","cs","go","java","html","htm","css","scss","sh","bat","ps1","sql"])
+        .add_filter("PDF Documents", &["pdf"])
+        .add_filter("Office Documents", &["docx","xlsx"])
+        .add_filter("SQLite Databases", &["sqlite","sqlite3","db","db3"])
+        .add_filter("Archives", &["zip","tar","gz","tgz"])
         .add_filter("All files", &["*"])
         .pick_file()
     else { return Ok(None); };
@@ -2953,11 +2958,11 @@ mod tests {
     fn win32_wide_path_encodes_unicode_and_rejects_invalid() {
         assert!(encode_win32_wide_path(std::path::Path::new("")).is_none());
         assert!(encode_win32_wide_path(std::path::Path::new("bad\0path.txt")).is_none());
-        let p = std::path::Path::new(r"C:\Data\Büro\Notizen.md");
+        let p = std::path::Path::new(r"C:\Users\user\Büro\Notizen.md");
         let wide = encode_win32_wide_path(p).expect("valid unicode path");
         assert_eq!(*wide.last().unwrap(), 0u16);
         let decoded = String::from_utf16(&wide[..wide.len() - 1]).unwrap();
-        assert_eq!(decoded, r"C:\Data\Büro\Notizen.md");
+        assert_eq!(decoded, r"C:\Users\user\Büro\Notizen.md");
     }
 
     #[test]

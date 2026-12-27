@@ -1,0 +1,1327 @@
+use base64::Engine;
+use encoding_rs::{UTF_16BE, UTF_16LE, UTF_8, WINDOWS_1252};
+use notify::{RecommendedWatcher, RecursiveMode, Watcher};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::sync::Mutex;
+use tauri::{command, Emitter, Manager};
+
+const HEX_CHUNK: usize = 16 * 1024;
+
+const SEARCH_MAX_FILE: u64 = 8 * 1024 * 1024;
+const SEARCH_MAX_RESULTS: usize = 500;
+const SEARCH_BATCH_FILES: u64 = 4000;
+const SEARCH_READ_BUDGET: u64 = 256 * 1024 * 1024;
+const SEARCH_WALK_CAP: usize = 200_000;
+const REPLACE_READ_BUDGET: u64 = 512 * 1024 * 1024;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FilePayload {
+    path: String,
+    name: String,
+    text: String,
+    encoding: String,
+    eol: String,
+    size: u64,
+    hex: String,
+    hex_len: usize,
+    hex_total: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HexChunk {
+    base64: String,
+    len: usize,
+    offset: u64,
+    total_size: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveResult {
+    path: String,
+    name: String,
+    size: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveRequest {
+    path: String,
+    text: String,
+    encoding: String,
+    eol: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveAsRequest {
+    suggested_name: String,
+    text: String,
+    encoding: String,
+    eol: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Settings {
+    pub theme: String,
+    pub default_zoom: f64,
+    pub tab_size: u32,
+    pub word_wrap: bool,
+    pub show_statusbar: bool,
+    pub recent_files: Vec<String>,
+    pub language: String,
+    pub mica: bool,
+    pub tray: bool,
+    pub regex_find: bool,
+    pub minimap: bool,
+    pub sticky_scroll: bool,
+    pub shortcuts: HashMap<String, String>,
+    pub plugins: HashMap<String, bool>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            theme: "system".into(),
+            default_zoom: 1.0,
+            tab_size: 4,
+            word_wrap: true,
+            show_statusbar: true,
+            recent_files: Vec::new(),
+            language: "system".into(),
+            mica: false,
+            tray: false,
+            regex_find: false,
+            minimap: false,
+            sticky_scroll: false,
+            shortcuts: HashMap::new(),
+            plugins: HashMap::new(),            
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiskMatch {
+    path: String,
+    line: u64,
+    col: u64,
+    text: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchInFilesResult {
+    matches: Vec<DiskMatch>,
+    truncated: bool,
+    scanned: u64,
+    total_files: u64,
+    next_skip: Option<u64>,
+    walk_capped: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiskReplaceResult {
+    path: String,
+    count: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplaceInFilesResult {
+    results: Vec<DiskReplaceResult>,
+    skipped: Vec<String>,
+    incomplete: bool,
+    scanned: u64,
+    total_files: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BootState {
+    crashed: bool,
+    crash_report: Option<String>,
+}
+
+pub struct LaunchPaths(pub Mutex<Vec<String>>);
+pub struct Watchers(pub Mutex<HashMap<String, RecommendedWatcher>>);
+pub struct TrayState(pub Mutex<Option<tauri::tray::TrayIcon>>);
+
+fn app_dir() -> std::path::PathBuf {
+    let base = std::env::var("APPDATA")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .unwrap_or_else(|_| ".".into());
+    std::path::Path::new(&base).join("HexPad")
+}
+fn settings_path() -> std::path::PathBuf { app_dir().join("settings.json") }
+fn session_path() -> std::path::PathBuf { app_dir().join("session.json") }
+fn backups_dir() -> std::path::PathBuf { app_dir().join("backups") }
+fn snippets_path() -> std::path::PathBuf { app_dir().join("snippets.json") }
+fn crash_dir() -> std::path::PathBuf { app_dir().join("crash") }
+fn clean_marker() -> std::path::PathBuf { app_dir().join("clean.exit") }
+fn heartbeat_path() -> std::path::PathBuf { app_dir().join("heartbeat") }
+fn panic_flag() -> std::path::PathBuf { app_dir().join("panic.pending") }
+
+/* ---------- Explorer context menu ---------- */
+
+#[cfg(windows)]
+mod shell_menu {
+    use winreg::enums::HKEY_CURRENT_USER;
+    use winreg::RegKey;
+
+    const KEY: &str = r"Software\Classes\*\shell\HexPad";
+
+    pub fn installed() -> bool {
+        RegKey::predef(HKEY_CURRENT_USER).open_subkey(KEY).is_ok()
+    }
+
+    pub fn install(exe: &str) -> Result<(), String> {
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let (key, _) = hkcu.create_subkey(KEY).map_err(|e| e.to_string())?;
+        key.set_value("", &"Open with HexPad").map_err(|e| e.to_string())?;
+        key.set_value("Icon", &exe).map_err(|e| e.to_string())?;
+        let (cmd, _) = hkcu
+            .create_subkey(format!("{}\\command", KEY))
+            .map_err(|e| e.to_string())?;
+        cmd.set_value("", &format!("\"{}\" \"%1\"", exe)).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn uninstall() -> Result<(), String> {
+        RegKey::predef(HKEY_CURRENT_USER)
+            .delete_subkey_all(KEY)
+            .map_err(|e| e.to_string())
+    }
+}
+
+#[command]
+fn context_menu_installed() -> bool {
+    #[cfg(windows)]
+    { return shell_menu::installed(); }
+    #[allow(unreachable_code)]
+    false
+}
+
+#[command]
+fn install_context_menu() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        return shell_menu::install(&exe.to_string_lossy());
+    }
+    #[allow(unreachable_code)]
+    Ok(())
+}
+
+#[command]
+fn uninstall_context_menu() -> Result<(), String> {
+    #[cfg(windows)]
+    { return shell_menu::uninstall(); }
+    #[allow(unreachable_code)]
+    Ok(())
+}
+
+/* ---------- file associations (per-user "Open with" list, no admin) ---------- */
+
+const ASSOC_PROG_ID: &str = "HexPad.Document";
+const ASSOC_EXTS: &[&str] = &[
+    "txt", "md", "markdown", "json", "csv", "log", "ini", "cfg", "conf", "xml",
+    "yml", "yaml", "toml", "js", "ts", "tsx", "jsx", "rs", "py", "c", "cpp", "h",
+    "hpp", "cs", "go", "java", "html", "htm", "css", "scss", "sh", "bat", "ps1", "sql",
+];
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssocEntry { pub ext: String, pub claimed: bool }
+
+#[cfg(windows)]
+fn assoc_prog_id_registered(hkcu: &winreg::RegKey) -> bool {
+    hkcu.open_subkey(r"Software\Classes\HexPad.Document\shell\open\command").is_ok()
+}
+
+#[cfg(windows)]
+fn ensure_assoc_prog_id() -> Result<(), String> {
+    let hkcu = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
+    if assoc_prog_id_registered(&hkcu) { return Ok(()); }
+    let (doc, _) = hkcu.create_subkey(r"Software\Classes\HexPad.Document").map_err(|e| e.to_string())?;
+    let _ = doc.set_value("", &"HexPad Document");
+    let (cmd, _) = hkcu.create_subkey(r"Software\Classes\HexPad.Document\shell\open\command").map_err(|e| e.to_string())?;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    cmd.set_value("", &format!("\"{}\" \"%1\"", exe.to_string_lossy())).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn ext_claimed(hkcu: &winreg::RegKey, ext: &str) -> bool {
+    hkcu.open_subkey(format!(r"Software\Classes\.{ext}\OpenWithProgids"))
+        .map(|k| k.enum_values().any(|v| v.map(|(name, _)| name == ASSOC_PROG_ID).unwrap_or(false)))
+        .unwrap_or(false)
+}
+
+#[command]
+fn assoc_list() -> Result<Vec<AssocEntry>, String> {
+    #[cfg(windows)]
+    {
+        let hkcu = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
+        Ok(ASSOC_EXTS.iter().map(|e| AssocEntry { ext: e.to_string(), claimed: ext_claimed(&hkcu, e) }).collect())
+    }
+    #[cfg(not(windows))]
+    { Ok(Vec::new()) }
+}
+
+#[command]
+fn assoc_set(ext: String, enabled: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let ext: String = ext.chars().filter(|c| c.is_ascii_alphanumeric()).take(10).collect::<String>().to_lowercase();
+        if ext.is_empty() { return Err("Invalid extension".into()); }
+        let hkcu = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
+        ensure_assoc_prog_id()?;
+        let key_path = format!(r"Software\Classes\.{ext}\OpenWithProgids");
+        if enabled {
+            let (k, _) = hkcu.create_subkey(&key_path).map_err(|e| e.to_string())?;
+            k.set_value(ASSOC_PROG_ID, &"").map_err(|e| e.to_string())?;
+        } else if let Ok(k) = hkcu.open_subkey_with_flags(&key_path, winreg::enums::KEY_SET_VALUE) {
+            let _ = k.delete_value(ASSOC_PROG_ID);
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    { let _ = (ext, enabled); Ok(()) }
+}
+
+#[command]
+fn get_launch_paths(state: tauri::State<LaunchPaths>) -> Vec<String> {
+    state.0.lock().map(|v| v.clone()).unwrap_or_default()
+}
+
+#[command]
+fn exit_app(app: tauri::AppHandle) {
+    let _ = std::fs::remove_file(heartbeat_path());
+    let _ = std::fs::write(clean_marker(), b"1");
+    app.exit(0);
+}
+
+/* ---------- file watching ---------- */
+
+#[command]
+fn watch_file(app: tauri::AppHandle, state: tauri::State<Watchers>, path: String) -> Result<(), String> {
+    let mut map = state.0.lock().map_err(|e| e.to_string())?;
+    if map.contains_key(&path) {
+        return Ok(());
+    }
+    // Parent-directory watch filtered by path — catches save-via-rename.
+    let watch_dir = std::path::Path::new(&path)
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| std::path::Path::new(".").to_path_buf());
+    let file = path.clone();
+    let mut watcher = notify::recommended_watcher(move |res: Result<notify::Event, notify::Error>| {
+        if let Ok(ev) = res {
+            let hit = ev.paths.iter().any(|p| p.to_string_lossy().eq_ignore_ascii_case(&file));
+            if hit {
+                let _ = app.emit("hexpad://fs-event", file.clone());
+            }
+        }
+    })
+    .map_err(|e| e.to_string())?;
+    watcher.watch(&watch_dir, RecursiveMode::NonRecursive).map_err(|e| e.to_string())?;
+    map.insert(path, watcher);
+    Ok(())
+}
+
+#[command]
+fn unwatch_file(state: tauri::State<Watchers>, path: String) -> Result<(), String> {
+    let mut map = state.0.lock().map_err(|e| e.to_string())?;
+    map.remove(&path);
+    Ok(())
+}
+
+/* ---------- encoding / eol ---------- */
+
+fn detect_encoding(bytes: &[u8]) -> (&'static encoding_rs::Encoding, usize, String) {
+    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) { return (UTF_8, 3, "utf-8-bom".into()); }
+    if bytes.starts_with(&[0xFF, 0xFE]) { return (UTF_16LE, 2, "utf-16le".into()); }
+    if bytes.starts_with(&[0xFE, 0xFF]) { return (UTF_16BE, 2, "utf-16be".into()); }
+    // BOM-less UTF-16 heuristic: ASCII-range UTF-16 carries NUL at every other
+    // byte. Requires ≥4 zeros with perfect alignment — real text files never
+    // contain aligned NUL runs, so this only fires on actual UTF-16.
+    { let (mut z_odd, mut z_even) = (0usize, 0usize); for (i, b) in bytes.iter().enumerate() { if *b == 0 { if i % 2 == 0 { z_even += 1; } else { z_odd += 1; } } }
+    let z = z_odd + z_even; if z >= 4 { if z_even == 0 { return (UTF_16LE, 0, "utf-16le".into()); } if z_odd == 0 { return (UTF_16BE, 0, "utf-16be".into()); } } }
+    let (_, _, had_errors) = UTF_8.decode(bytes);
+    if had_errors { (WINDOWS_1252, 0, "windows-1252".into()) } else { (UTF_8, 0, "utf-8".into()) }
+}
+
+fn detect_eol(bytes: &[u8]) -> String {
+    let (mut crlf, mut lone_lf) = (0usize, 0usize);
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\n' => { lone_lf += 1; i += 1; }
+            b'\r' if i + 1 < bytes.len() && bytes[i + 1] == b'\n' => { crlf += 1; i += 2; }
+            _ => i += 1,
+        }
+    }
+    if crlf >= lone_lf && crlf > 0 { "CRLF".into() } else if lone_lf > 0 { "LF".into() } else { "CRLF".into() }
+}
+
+fn encode_bytes(text: &str, encoding: &str, eol: &str) -> Result<Vec<u8>, String> {
+    let normalized = text.replace("\r\n", "\n");
+    let normalized = if eol.eq_ignore_ascii_case("CRLF") { normalized.replace('\n', "\r\n") } else { normalized };
+    Ok(match encoding {
+        "utf-8-bom" => { let mut b = vec![0xEF, 0xBB, 0xBF]; b.extend_from_slice(normalized.as_bytes()); b }
+        "utf-16le" => { let mut b = vec![0xFF, 0xFE]; b.extend(normalized.encode_utf16().flat_map(u16::to_le_bytes)); b }
+        "utf-16be" => { let mut b = vec![0xFE, 0xFF]; b.extend(normalized.encode_utf16().flat_map(u16::to_be_bytes)); b }
+        "windows-1252" => WINDOWS_1252.encode(&normalized).0.into_owned(),
+        _ => normalized.into_bytes(),
+    })
+}
+
+/// Encode WITHOUT touching EOLs — disk replace changes only matched spans.
+fn encode_raw(text: &str, encoding: &str) -> Vec<u8> {
+    match encoding {
+        "utf-8-bom" => { let mut b = vec![0xEF, 0xBB, 0xBF]; b.extend_from_slice(text.as_bytes()); b }
+        "utf-16le" => { let mut b = vec![0xFF, 0xFE]; b.extend(text.encode_utf16().flat_map(u16::to_le_bytes)); b }
+        "utf-16be" => { let mut b = vec![0xFE, 0xFF]; b.extend(text.encode_utf16().flat_map(u16::to_be_bytes)); b }
+        "windows-1252" => WINDOWS_1252.encode(text).0.into_owned(),
+        _ => text.as_bytes().to_vec(),
+    }
+}
+
+fn read_file_payload(path: &std::path::Path) -> std::io::Result<FilePayload> {
+    let bytes = std::fs::read(path)?;
+    let (enc, bom, encoding) = detect_encoding(&bytes);
+    let data = &bytes[bom.min(bytes.len())..];
+    let (cow, _, _) = enc.decode(data);
+    let eol = detect_eol(data);
+    let hex_len = bytes.len().min(HEX_CHUNK);
+    Ok(FilePayload {
+        path: path.to_string_lossy().to_string(),
+        name: path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "untitled".into()),
+        text: cow.into_owned(),
+        encoding,
+        eol,
+        size: bytes.len() as u64,
+        hex: base64::engine::general_purpose::STANDARD.encode(&bytes[..hex_len]),
+        hex_len,
+        hex_total: bytes.len() as u64,
+    })
+}
+
+/* ---------- file commands ---------- */
+
+#[command]
+fn open_file() -> Result<Option<FilePayload>, String> {
+    let Some(path) = rfd::FileDialog::new()
+        .add_filter("Text & code", &["txt","md","markdown","json","csv","log","ini","cfg","conf","xml","yml","yaml","toml","js","ts","tsx","jsx","rs","py","c","cpp","h","hpp","cs","go","java","html","htm","css","scss","sh","bat","ps1","sql"])
+        .add_filter("All files", &["*"])
+        .pick_file()
+    else { return Ok(None); };
+    read_file_payload(&path).map(Some).map_err(|e| e.to_string())
+}
+
+#[command]
+fn open_path(path: String) -> Result<FilePayload, String> {
+    read_file_payload(std::path::Path::new(&path)).map_err(|e| e.to_string())
+}
+
+#[command]
+fn save_file(req: SaveRequest) -> Result<u64, String> {
+    let bytes = encode_bytes(&req.text, &req.encoding, &req.eol)?;
+    std::fs::write(&req.path, &bytes).map_err(|e| e.to_string())?;
+    Ok(bytes.len() as u64)
+}
+
+#[command]
+fn save_file_as(req: SaveAsRequest) -> Result<Option<SaveResult>, String> {
+    let Some(path) = rfd::FileDialog::new().set_file_name(&req.suggested_name).save_file() else { return Ok(None); };
+    let bytes = encode_bytes(&req.text, &req.encoding, &req.eol)?;
+    std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
+    Ok(Some(SaveResult {
+        path: path.to_string_lossy().to_string(),
+        name: path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+        size: bytes.len() as u64,
+    }))
+}
+
+#[command]
+fn export_text_file(req: SaveAsRequest) -> Result<Option<SaveResult>, String> {
+    let Some(path) = rfd::FileDialog::new().add_filter("HTML document", &["html"]).set_file_name(&req.suggested_name).save_file() else { return Ok(None); };
+    let bytes = req.text.into_bytes();
+    std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
+    Ok(Some(SaveResult {
+        path: path.to_string_lossy().to_string(),
+        name: path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+        size: bytes.len() as u64,
+    }))
+}
+
+/* ---------- hex ---------- */
+
+#[command]
+fn read_hex(path: String, offset: u64, length: usize) -> Result<HexChunk, String> {
+    let mut file = std::fs::File::open(&path).map_err(|e| e.to_string())?;
+    let total = file.metadata().map_err(|e| e.to_string())?.len();
+    file.seek(SeekFrom::Start(offset.min(total))).map_err(|e| e.to_string())?;
+    let mut buf = vec![0u8; length];
+    let n = file.read(&mut buf).map_err(|e| e.to_string())?;
+    buf.truncate(n);
+    Ok(HexChunk {
+        base64: base64::engine::general_purpose::STANDARD.encode(&buf),
+        len: n,
+        offset,
+        total_size: total,
+    })
+}
+
+#[command]
+fn write_hex(path: String, offset: u64, data: String) -> Result<(), String> {
+    let bytes = base64::engine::general_purpose::STANDARD.decode(data.as_bytes()).map_err(|e| e.to_string())?;
+    if bytes.is_empty() { return Ok(()); }
+    let mut file = std::fs::OpenOptions::new().write(true).open(&path).map_err(|e| e.to_string())?;
+    file.seek(SeekFrom::Start(offset)).map_err(|e| e.to_string())?;
+    file.write_all(&bytes).map_err(|e| e.to_string())
+}
+
+/* ---------- dialogs ---------- */
+
+#[command]
+fn confirm_action(title: String, message: String) -> bool {
+    use rfd::{MessageButtons, MessageDialog, MessageDialogResult};
+    MessageDialog::new()
+        .set_title(&title)
+        .set_description(&message)
+        .set_buttons(MessageButtons::YesNo)
+        .show()
+        == MessageDialogResult::Yes
+}
+
+#[command]
+fn show_info(title: String, message: String) {
+    use rfd::{MessageButtons, MessageDialog, MessageLevel};
+    MessageDialog::new()
+        .set_title(&title)
+        .set_description(&message)
+        .set_level(MessageLevel::Warning)
+        .set_buttons(MessageButtons::Ok)
+        .show();
+}
+
+/* ---------- settings ---------- */
+
+#[command]
+fn load_settings() -> Result<Settings, String> {
+    match std::fs::read_to_string(settings_path()) {
+        Ok(s) => serde_json::from_str(&s).map_err(|e| e.to_string()),
+        Err(_) => Ok(Settings::default()),
+    }
+}
+
+#[command]
+fn save_settings(settings: Settings) -> Result<(), String> {
+    let p = settings_path();
+    if let Some(dir) = p.parent() { std::fs::create_dir_all(dir).map_err(|e| e.to_string())?; }
+    let json = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
+    std::fs::write(p, json).map_err(|e| e.to_string())
+}
+
+/* ---------- session & backups ---------- */
+
+#[command]
+fn save_session(json: String) -> Result<(), String> {
+    let p = session_path();
+    if let Some(dir) = p.parent() { std::fs::create_dir_all(dir).map_err(|e| e.to_string())?; }
+    std::fs::write(p, json).map_err(|e| e.to_string())
+}
+
+#[command]
+fn load_session() -> Result<Option<String>, String> {
+    match std::fs::read_to_string(session_path()) { Ok(s) => Ok(Some(s)), Err(_) => Ok(None) }
+}
+
+fn sanitize(s: &str, max: usize) -> String {
+    s.chars().filter(|c| c.is_ascii_alphanumeric()).take(max).collect()
+}
+
+#[command]
+fn write_backup(id: u32, kind: String, ext: String, text: String) -> Result<String, String> {
+    let kind = sanitize(&kind, 10);
+    let ext = sanitize(&ext, 5);
+    let name = format!("{kind}-{id}.{ext}");
+    let dir = backups_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    std::fs::write(dir.join(&name), text.as_bytes()).map_err(|e| e.to_string())?;
+    Ok(name)
+}
+
+#[command]
+fn load_backup(id: u32, kind: String) -> Result<Option<String>, String> {
+    let kind = sanitize(&kind, 10);
+    let dir = backups_dir();
+    let prefix = format!("{kind}-{id}.");
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for e in entries.flatten() {
+            let fname = e.file_name().to_string_lossy().to_string();
+            if fname.starts_with(&prefix) {
+                return std::fs::read_to_string(e.path()).map(Some).map_err(|e| e.to_string());
+            }
+        }
+    }
+    Ok(None)
+}
+
+#[command]
+fn delete_backup(id: u32, kind: String) -> Result<(), String> {
+    let kind = sanitize(&kind, 10);
+    let dir = backups_dir();
+    let prefix = format!("{kind}-{id}.");
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for e in entries.flatten() {
+            let fname = e.file_name().to_string_lossy().to_string();
+            if fname.starts_with(&prefix) { let _ = std::fs::remove_file(e.path()); }
+        }
+    }
+    Ok(())
+}
+
+#[command]
+fn prune_backups(keep: Vec<String>) -> Result<u32, String> {
+    let keepset: std::collections::HashSet<String> = keep.into_iter().collect();
+    let mut removed = 0u32;
+    if let Ok(entries) = std::fs::read_dir(backups_dir()) {
+        for e in entries.flatten() {
+            let fname = e.file_name().to_string_lossy().to_string();
+            let stem = match fname.rsplit_once('.') { Some((s, _)) => s.to_string(), None => fname.clone() };
+            if !keepset.contains(&stem) && std::fs::remove_file(e.path()).is_ok() { removed += 1; }
+        }
+    }
+    Ok(removed)
+}
+
+/* ---------- snippets ---------- */
+
+#[command]
+fn snippets_load() -> Result<Option<String>, String> {
+    match std::fs::read_to_string(snippets_path()) { Ok(s) => Ok(Some(s)), Err(_) => Ok(None) }
+}
+
+#[command]
+fn snippets_save(json: String) -> Result<(), String> {
+    let p = snippets_path();
+    if let Some(dir) = p.parent() { std::fs::create_dir_all(dir).map_err(|e| e.to_string())?; }
+    std::fs::write(p, json).map_err(|e| e.to_string())
+}
+
+/* ---------- plugins (local .js files, sandboxed on the JS side) ---------- */
+
+fn plugins_dir_path() -> std::path::PathBuf { app_dir().join("plugins") }
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginEntry { pub name: String, pub size: u64 }
+
+#[command]
+fn plugins_list() -> Result<Vec<PluginEntry>, String> {
+    let mut out = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(plugins_dir_path()) {
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            if !name.to_lowercase().ends_with(".js") { continue; }
+            if let Ok(meta) = e.metadata() {
+                if meta.is_file() { out.push(PluginEntry { name, size: meta.len() }); }
+            }
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+#[command]
+fn plugins_read(name: String) -> Result<String, String> {
+    if name.contains('\\') || name.contains('/') || name.contains("..") {
+        return Err("Invalid plugin name".into());
+    }
+    std::fs::read_to_string(plugins_dir_path().join(&name)).map_err(|e| e.to_string())
+}
+
+#[command]
+fn plugins_dir_open() -> Result<(), String> {
+    let d = plugins_dir_path();
+    std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    { std::process::Command::new("explorer").arg(&d).spawn().map_err(|e| e.to_string())?; }
+    Ok(())
+}
+
+/* ---------- Unicode case folding with byte-offset map ---------- */
+
+/// Flat case-fold extras: full-folding entries that `to_lowercase` alone misses
+/// (ß→ss, final sigma, ligatures). Only mark-free expansions — entries that
+/// would introduce combining marks are deliberately excluded, because without
+/// NFD normalization they only help against decomposed needles anyway, while
+/// `to_lowercase` keeps precomposed forms matching consistently.
+/// Must mirror FOLD_EXTRA in main.ts exactly.
+fn fold_extra(c: char) -> Option<&'static str> {
+    Some(match c {
+        '\u{00DF}' => "ss",                     // ß  (also covers ẞ via lowercase→ß)
+        '\u{03C2}' => "\u{03C3}",               // ς final sigma → σ
+        '\u{0149}' => "\u{02BC}n",              // ŉ
+        '\u{0587}' => "\u{0565}\u{0582}",       // և
+        '\u{FB00}' => "ff",
+        '\u{FB01}' => "fi",
+        '\u{FB02}' => "fl",
+        '\u{FB03}' => "ffi",
+        '\u{FB04}' => "ffl",
+        '\u{FB05}' => "st",
+        '\u{FB06}' => "st",
+        '\u{FB13}' => "\u{0574}\u{0576}",
+        '\u{FB14}' => "\u{0574}\u{0565}",
+        '\u{FB15}' => "\u{0574}\u{056B}",
+        '\u{FB16}' => "\u{057E}\u{0576}",
+        '\u{FB17}' => "\u{0574}\u{056D}",
+        _ => return None,
+    })
+}
+
+fn fold_with_map(s: &str) -> (String, Vec<usize>) {
+    let mut folded = String::with_capacity(s.len());
+    let mut map: Vec<usize> = Vec::with_capacity(s.len());
+    for (idx, ch) in s.char_indices() {
+        for lc in ch.to_lowercase() {
+            match fold_extra(lc) {
+                Some(exp) => {
+                    folded.push_str(exp);
+                    for _ in 0..exp.len() { map.push(idx); }
+                }
+                None => {
+                    let mut buf = [0u8; 4];
+                    let enc = lc.encode_utf8(&mut buf);
+                    for _ in enc.as_bytes() { map.push(idx); }
+                    folded.push(lc);
+                }
+            }
+        }
+    }
+    (folded, map)
+}
+
+fn fold_plain(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        for lc in ch.to_lowercase() {
+            match fold_extra(lc) {
+                Some(exp) => out.push_str(exp),
+                None => out.push(lc),
+            }
+        }
+    }
+    out
+}
+
+fn fold_span_end(map: &[usize], p: usize, len: usize, text_len: usize) -> usize {
+    let orig = map[p];
+    let mut j = p + len;
+    while j < map.len() && map[j] == orig { j += 1; }
+    if j < map.len() { map[j] } else { text_len }
+}
+
+/* ---------- search & replace in files ---------- */
+
+fn is_skipped_dir(name: &str) -> bool {
+    name.starts_with('.') || matches!(name, "node_modules" | "target" | "dist" | "build" | "out" | "bin" | "obj" | "__pycache__" | "vendor" | "coverage")
+}
+
+fn is_binary_ext(ext: &str) -> bool {
+    matches!(ext, "exe"|"dll"|"pdb"|"lib"|"so"|"dylib"|"zip"|"gz"|"bz2"|"7z"|"rar"|"tar"|"png"|"jpg"|"jpeg"|"gif"|"bmp"|"ico"|"webp"|"svgz"|"pdf"|"doc"|"docx"|"xls"|"xlsx"|"ppt"|"pptx"|"mp3"|"mp4"|"avi"|"mkv"|"mov"|"wav"|"flac"|"ogg"|"class"|"jar"|"wasm"|"ttf"|"otf"|"woff"|"woff2"|"eot"|"bin"|"iso"|"cab"|"msi"|"img"|"vhd"|"bak")
+}
+
+fn collect_files(root: &str) -> (Vec<std::path::PathBuf>, bool) {
+    let mut files: Vec<std::path::PathBuf> = Vec::new();
+    let mut stack = vec![std::path::PathBuf::from(root)];
+    let mut capped = false;
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for e in entries.flatten() {
+            let Ok(ft) = e.file_type() else { continue };
+            let name = e.file_name().to_string_lossy().to_string();
+            if ft.is_dir() {
+                if !is_skipped_dir(&name) && stack.len() < 4096 { stack.push(e.path()); }
+            } else if files.len() < SEARCH_WALK_CAP {
+                files.push(e.path());
+            } else {
+                capped = true;
+            }
+        }
+    }
+    files.sort();
+    (files, capped)
+}
+
+fn search_line_cs(line: &str, line_no: u64, nd: &str, path: &str, out: &mut Vec<DiskMatch>) {
+    let mut base = 0usize;
+    while let Some(rel) = line[base..].find(nd) {
+        let byte_pos = base + rel;
+        let col = line[..byte_pos].chars().count() as u64;
+        let mut display: String = line.trim_end_matches('\r').to_string();
+        if display.chars().count() > 600 { display = display.chars().take(600).collect(); }
+        out.push(DiskMatch { path: path.to_string(), line: line_no + 1, col, text: display });
+        if out.len() >= SEARCH_MAX_RESULTS { return; }
+        base = byte_pos + nd.len();
+    }
+}
+
+fn search_line_ci(line: &str, line_no: u64, nf: &str, path: &str, out: &mut Vec<DiskMatch>) {
+    if nf.is_empty() || out.len() >= SEARCH_MAX_RESULTS { return; }
+    let (folded, map) = fold_with_map(line);
+    let line_len = line.len();
+    let mut base = 0usize;
+    while let Some(rel) = folded[base..].find(nf) {
+        let p = base + rel;
+        let orig = map[p];
+        let end = fold_span_end(&map, p, nf.len(), line_len);
+        if end > orig {
+            let col = line[..orig].chars().count() as u64;
+            let mut display: String = line.trim_end_matches('\r').to_string();
+            if display.chars().count() > 600 { display = display.chars().take(600).collect(); }
+            out.push(DiskMatch { path: path.to_string(), line: line_no + 1, col, text: display });
+            if out.len() >= SEARCH_MAX_RESULTS { return; }
+        }
+        base = p + nf.len();
+    }
+}
+
+fn scan_text(text: &str, path: &str, needle: &str, needle_folded: &str, case_sensitive: bool, out: &mut Vec<DiskMatch>) {
+    let mut line_no: u64 = 0;
+    let mut start = 0usize;
+    for (idx, ch) in text.char_indices() {
+        if ch == '\n' {
+            let line = &text[start..idx];
+            if case_sensitive { search_line_cs(line, line_no, needle, path, out); }
+            else { search_line_ci(line, line_no, needle_folded, path, out); }
+            if out.len() >= SEARCH_MAX_RESULTS { return; }
+            line_no += 1;
+            start = idx + 1;
+        }
+    }
+    if start < text.len() {
+        let line = &text[start..];
+        if case_sensitive { search_line_cs(line, line_no, needle, path, out); }
+        else { search_line_ci(line, line_no, needle_folded, path, out); }
+    }
+}
+
+/// THE E0506 FIX: positions collected by a free function taking the line
+/// offset as a parameter — no closure borrowing `start`.
+fn push_line_positions(
+    line: &str,
+    off: usize,
+    needle: &str,
+    needle_folded: &str,
+    case_sensitive: bool,
+    positions: &mut Vec<(usize, usize)>,
+) {
+    if case_sensitive {
+        let mut base = 0usize;
+        while let Some(rel) = line[base..].find(needle) {
+            let p = base + rel;
+            positions.push((off + p, off + p + needle.len()));
+            base = p + needle.len();
+        }
+    } else {
+        let (folded, map) = fold_with_map(line);
+        let mut base = 0usize;
+        while let Some(rel) = folded[base..].find(needle_folded) {
+            let p = base + rel;
+            if p < map.len() {
+                let orig = off + map[p];
+                let end = off + fold_span_end(&map, p, needle_folded.len(), line.len());
+                if end > orig { positions.push((orig, end)); }
+            }
+            base = p + needle_folded.len();
+        }
+    }
+}
+
+fn search_files_core(root: &str, needle: &str, case_sensitive: bool, skip: u64) -> SearchInFilesResult {
+    if needle.is_empty() {
+        return SearchInFilesResult { matches: vec![], truncated: false, scanned: 0, total_files: 0, next_skip: None, walk_capped: false };
+    }
+    let (files, walk_capped) = collect_files(root);
+    let total_files = files.len() as u64;
+    let needle_folded = fold_plain(needle);
+    let mut matches: Vec<DiskMatch> = Vec::new();
+    let mut scanned: u64 = 0;
+    let mut budget: u64 = SEARCH_READ_BUDGET;
+    let mut next_skip: Option<u64> = None;
+    let start = (skip as usize).min(files.len());
+
+    'walk: for (idx, path) in files.iter().enumerate().skip(start) {
+        if scanned >= SEARCH_BATCH_FILES || matches.len() >= SEARCH_MAX_RESULTS {
+            next_skip = Some(idx as u64);
+            break;
+        }
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+        if is_binary_ext(&ext) { continue; }
+        let Ok(meta) = std::fs::metadata(path) else { continue };
+        if meta.len() > SEARCH_MAX_FILE { continue; }
+        if meta.len() > budget { next_skip = Some(idx as u64); break; }
+        let Ok(bytes) = std::fs::read(path) else { continue };
+        budget = budget.saturating_sub(bytes.len() as u64);
+        scanned += 1;
+        if bytes.contains(&0u8) { continue; }
+        let (enc, bom, _) = detect_encoding(&bytes);
+        let (cow, _, _) = enc.decode(&bytes[bom.min(bytes.len())..]);
+        let text = cow.into_owned();
+        let pstr = path.to_string_lossy().to_string();
+        scan_text(&text, &pstr, needle, &needle_folded, case_sensitive, &mut matches);
+        if matches.len() >= SEARCH_MAX_RESULTS {
+            next_skip = Some(idx as u64 + 1);
+            break 'walk;
+        }
+    }
+    SearchInFilesResult { truncated: next_skip.is_some(), matches, scanned, total_files, next_skip, walk_capped }
+}
+
+fn replace_files_core(root: &str, needle: &str, replacement: &str, case_sensitive: bool) -> Result<ReplaceInFilesResult, String> {
+    if needle.is_empty() { return Err("Empty search text".into()); }
+    let (files, _walk_capped) = collect_files(root);
+    let total_files = files.len() as u64;
+    let needle_folded = fold_plain(needle);
+    let mut results: Vec<DiskReplaceResult> = Vec::new();
+    let mut skipped: Vec<String> = Vec::new();
+    let mut scanned: u64 = 0;
+    let mut incomplete = false;
+    let mut budget: u64 = REPLACE_READ_BUDGET;
+
+    for path in &files {
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+        if is_binary_ext(&ext) { continue; }
+        let Ok(meta) = std::fs::metadata(path) else { continue };
+        if meta.len() > SEARCH_MAX_FILE { continue; }
+        if meta.len() > budget { incomplete = true; break; }
+        let Ok(bytes) = std::fs::read(path) else { continue };
+        budget = budget.saturating_sub(bytes.len() as u64);
+        scanned += 1;
+        if bytes.contains(&0u8) { continue; }
+        let (enc, bom, encoding) = detect_encoding(&bytes);
+        let data = &bytes[bom.min(bytes.len())..];
+        let (cow, _, _) = enc.decode(data);
+        let text = cow.into_owned();
+
+        let mut positions: Vec<(usize, usize)> = Vec::new();
+        let mut start = 0usize;
+        for (idx, ch) in text.char_indices() {
+            if ch == '\n' {
+                push_line_positions(&text[start..idx], start, needle, &needle_folded, case_sensitive, &mut positions);
+                start = idx + 1;
+            }
+        }
+        if start < text.len() {
+            push_line_positions(&text[start..], start, needle, &needle_folded, case_sensitive, &mut positions);
+        }
+        if positions.is_empty() { continue; }
+
+        // Round-trip gate: only rewrite files whose encoding survives exactly.
+        if encode_raw(&text, &encoding) != bytes {
+            skipped.push(path.to_string_lossy().to_string());
+            continue;
+        }
+
+        let count = positions.len() as u64;
+        let mut new_text = String::new();
+        let mut prev = 0usize;
+        for (s, e) in positions {
+            new_text.push_str(&text[prev..s]);
+            new_text.push_str(replacement);
+            prev = e;
+        }
+        new_text.push_str(&text[prev..]);
+
+        let out_bytes = encode_raw(&new_text, &encoding);
+        std::fs::write(path, &out_bytes).map_err(|er| er.to_string())?;
+        results.push(DiskReplaceResult { path: path.to_string_lossy().to_string(), count });
+    }
+    Ok(ReplaceInFilesResult { results, skipped, incomplete, scanned, total_files })
+}
+
+#[command]
+async fn search_in_files(root: String, needle: String, case_sensitive: bool, skip: u64) -> Result<SearchInFilesResult, String> {
+    Ok(search_files_core(&root, &needle, case_sensitive, skip))
+}
+
+#[command]
+async fn replace_in_files(root: String, needle: String, replacement: String, case_sensitive: bool) -> Result<ReplaceInFilesResult, String> {
+    replace_files_core(&root, &needle, &replacement, case_sensitive)
+}
+
+#[command]
+fn pick_folder() -> Option<String> {
+    rfd::FileDialog::new().pick_folder().map(|p| p.to_string_lossy().to_string())
+}
+
+/* ---------- tray icon (self-drawn RGBA, no decode risk) ---------- */
+
+fn tray_icon_rgba() -> (Vec<u8>, u32, u32) {
+    let s = 32i32;
+    let c = 15.5f64;
+    let r = 14.5f64;
+    let angles = [90.0f64, 150.0, 210.0, 270.0, 330.0, 30.0];
+    let mut verts = [(0.0f64, 0.0f64); 6];
+    for (i, a) in angles.iter().enumerate() {
+        let rad = a.to_radians();
+        verts[i] = (c + r * rad.cos(), c - r * rad.sin());
+    }
+    let inside = |x: f64, y: f64, shrink: f64| -> bool {
+        for i in 0..6 {
+            let (x1, y1) = verts[i];
+            let (x2, y2) = verts[(i + 1) % 6];
+            let (sx1, sy1) = (x1 + (c - x1) * shrink / r, y1 + (c - y1) * shrink / r);
+            let (sx2, sy2) = (x2 + (c - x2) * shrink / r, y2 + (c - y2) * shrink / r);
+            let cross = (sx2 - sx1) * (y - sy1) - (sy2 - sy1) * (x - sx1);
+            let center = (sx2 - sx1) * (c - sy1) - (sy2 - sy1) * (c - sx1);
+            if cross * center < 0.0 { return false; }
+        }
+        true
+    };
+    let mut data = vec![0u8; (s * s * 4) as usize];
+    let hw = 3.6f64;
+    let hh = 7.0f64;
+    let bw = 2.2f64;
+    for py in 0..s {
+        for px in 0..s {
+            let x = px as f64 + 0.5;
+            let y = py as f64 + 0.5;
+            if !inside(x, y, 0.0) { continue; }
+            let (mut cr, mut cg, mut cb) = if inside(x, y, 2.6) { (29, 29, 29) } else { (76, 194, 255) };
+            let lx = c - hw;
+            let rx = c + hw;
+            let vbar = ((x >= lx - bw / 2.0 && x <= lx + bw / 2.0) || (x >= rx - bw / 2.0 && x <= rx + bw / 2.0))
+                && y >= c - hh && y <= c + hh;
+            let hbar = y >= c - bw / 2.0 && y <= c + bw / 2.0 && x >= lx - bw / 2.0 - 1.0 && x <= rx + bw / 2.0 + 1.0;
+            if vbar || hbar { cr = 255; cg = 255; cb = 255; }
+            let idx = ((py * s + px) * 4) as usize;
+            data[idx] = cr;
+            data[idx + 1] = cg;
+            data[idx + 2] = cb;
+            data[idx + 3] = 255;
+        }
+    }
+    (data, s as u32, s as u32)
+}
+
+#[command]
+fn set_tray(
+    app: tauri::AppHandle,
+    state: tauri::State<TrayState>,
+    enabled: bool,
+    show_label: String,
+    quit_label: String,
+) -> Result<(), String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    if !enabled {
+        if let Some(tray) = guard.as_mut() {
+            tray.set_visible(false).map_err(|e| e.to_string())?;
+        }
+        return Ok(());
+    }
+    // Always rebuild: menu labels are localized and may have changed.
+    if guard.take().is_some() {
+        let _ = app.remove_tray_by_id("hexpad");
+    }
+    let show = tauri::menu::MenuItem::with_id(&app, "tray-show", &show_label, true, None::<&str>)
+        .map_err(|e| e.to_string())?;
+    let quit = tauri::menu::MenuItem::with_id(&app, "tray-quit", &quit_label, true, None::<&str>)
+        .map_err(|e| e.to_string())?;
+    let menu = tauri::menu::Menu::with_items(&app, &[&show, &quit]).map_err(|e| e.to_string())?;
+    let (rgba, w, h) = tray_icon_rgba();
+    let icon = tauri::image::Image::new_owned(rgba, w, h);
+    let tray = tauri::tray::TrayIconBuilder::with_id("hexpad")
+        .icon(icon)
+        .tooltip("HexPad")
+        .menu(&menu)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "tray-show" => {
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.unminimize();
+                    let _ = win.set_focus();
+                }
+            }
+            "tray-quit" => { let _ = app.emit("hexpad://tray-quit", ()); }
+            _ => {}
+        })
+        .build(&app)
+        .map_err(|e| e.to_string())?;
+    *guard = Some(tray);
+    Ok(())
+}
+
+/// JS-side crash flag: unhandled frontend errors mark the session so the
+/// next boot offers Safe Mode.
+#[command]
+fn flag_js_crash(message: String) {
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let name = format!("js-crash-{ts}.txt");
+    let _ = std::fs::create_dir_all(crash_dir());
+    let _ = std::fs::write(crash_dir().join(&name), format!("HexPad JS crash\n\n{message}"));
+    let _ = std::fs::write(panic_flag(), name);
+}
+
+/* ---------- crash / safe-mode detection ---------- */
+
+#[command]
+fn boot_state() -> BootState {
+    // 1) a Rust panic left a flag → report it (once)
+    if let Ok(report) = std::fs::read_to_string(panic_flag()) {
+        let _ = std::fs::remove_file(panic_flag());
+        let _ = std::fs::remove_file(heartbeat_path());
+        return BootState { crashed: true, crash_report: Some(report.trim().to_string()) };
+    }
+    // 2) clean exit marker → normal
+    if clean_marker().exists() {
+        let _ = std::fs::remove_file(clean_marker());
+        let _ = std::fs::remove_file(heartbeat_path());
+        return BootState { crashed: false, crash_report: None };
+    }
+    // 3) fresh heartbeat → process died hard (kill, power loss)
+    if let Ok(meta) = std::fs::metadata(heartbeat_path()) {
+        let recent = meta
+            .modified()
+            .ok()
+            .and_then(|m| m.elapsed().ok())
+            .map(|d| d.as_secs() < 90)
+            .unwrap_or(false);
+        let _ = std::fs::remove_file(heartbeat_path());
+        if recent {
+            return BootState { crashed: true, crash_report: None };
+        }
+    }
+    let _ = std::fs::remove_file(heartbeat_path());
+    BootState { crashed: false, crash_report: None }
+}
+
+#[command]
+fn open_crash_dir() -> Result<(), String> {
+    let d = crash_dir();
+    std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    { std::process::Command::new("explorer").arg(&d).spawn().map_err(|e| e.to_string())?; }
+    #[cfg(not(windows))]
+    { let _ = d; }
+    Ok(())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    // crash report writer (Rust panics)
+    std::panic::set_hook(Box::new(|info| {
+        let bt = std::backtrace::Backtrace::force_capture();
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let name = format!("crash-{ts}.txt");
+        let _ = std::fs::create_dir_all(crash_dir());
+        let _ = std::fs::write(crash_dir().join(&name), format!("HexPad panic\n\n{info}\n\nBacktrace:\n{bt}"));
+        let _ = std::fs::write(panic_flag(), name);
+    }));
+    // heartbeat for hard-kill detection
+    std::thread::spawn(|| {
+        loop {
+            let _ = std::fs::write(heartbeat_path(), b"1");
+            std::thread::sleep(std::time::Duration::from_secs(5));
+        }
+    });
+
+    let launch: Vec<String> = std::env::args()
+        .skip(1)
+        .filter(|a| !a.starts_with('-') && std::path::Path::new(a).exists())
+        .collect();
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.unminimize();
+                let _ = win.set_focus();
+            }
+            let paths: Vec<String> = argv.into_iter().skip(1).filter(|a| !a.starts_with('-')).collect();
+            if !paths.is_empty() {
+                let _ = app.emit("hexpad://open-paths", paths);
+            }
+        }))
+        .manage(LaunchPaths(Mutex::new(launch)))
+        .manage(Watchers(Mutex::new(HashMap::new())))
+        .manage(TrayState(Mutex::new(None)))
+        .invoke_handler(tauri::generate_handler![
+            open_file, open_path, save_file, save_file_as, export_text_file,
+            read_hex, write_hex, confirm_action, show_info,
+            load_settings, save_settings,
+            save_session, load_session,
+            write_backup, load_backup, delete_backup, prune_backups,
+            snippets_load, snippets_save,
+            context_menu_installed, install_context_menu, uninstall_context_menu,
+            get_launch_paths, exit_app,
+            watch_file, unwatch_file,
+            pick_folder, search_in_files, replace_in_files,
+            set_tray, flag_js_crash, boot_state, open_crash_dir,
+            assoc_list, assoc_set,
+            plugins_list, plugins_read, plugins_dir_open
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running HexPad");
+}
+
+/* ---------- hardening gate: test suite (cargo test) ---------- */
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmpdir(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("hexpad-test-{}-{}", name, std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn encoding_roundtrips() {
+        let text = "aäöüß\r\nline2\r\nq";
+        for enc in ["utf-8", "utf-8-bom", "utf-16le", "utf-16be", "windows-1252"] {
+            for eol in ["LF", "CRLF"] {
+                let bytes = encode_bytes(text, enc, eol).unwrap();
+                let (e, bom, name) = detect_encoding(&bytes);
+                assert_eq!(name, enc, "detection mismatch for {enc}");
+                let (cow, _, _) = e.decode(&bytes[bom.min(bytes.len())..]);
+                assert_eq!(cow.replace('\r', ""), text.replace('\r', ""), "roundtrip mismatch {enc}/{eol}");
+            }
+        }
+    }
+
+    #[test]
+    fn detect_eol_counts() {
+        assert_eq!(detect_eol(b"a\r\nb\r\nc"), "CRLF");
+        assert_eq!(detect_eol(b"a\nb\nc"), "LF");
+        assert_eq!(detect_eol(b"a\r\nb\nc"), "CRLF"); // majority
+    }
+
+    #[test]
+    fn fold_map_invariants() {
+        for s in ["İstanbul", "STRASSE straße", "abc", "ÄÖÜ", ""] {
+            let (folded, map) = fold_with_map(s);
+            assert_eq!(folded.len(), map.len(), "map length must match folded length");
+            // monotone non-decreasing offsets
+            for w in 1..map.len() {
+                assert!(map[w - 1] <= map[w], "map must be monotone");
+            }
+        }
+        // İ folds to 2 code units mapping to one source offset
+        let (f, m) = fold_with_map("İ");
+        assert_eq!(f.chars().count(), 2);
+        assert_eq!(m.len(), f.len());
+    }
+
+    #[test]
+    fn ci_positions_whole_codepoints() {
+        let mut pos = Vec::new();
+        push_line_positions("X İ y", 0, "i", "i", false, &mut pos);
+        assert_eq!(pos.len(), 1);
+        assert_eq!(pos[0], (2, 4)); // İ = bytes 2..4 (C4 B0) — exactly the code point
+        let mut p2 = Vec::new();
+        push_line_positions("Straße STRASSE", 0, "strasse", "strasse", false, &mut p2);
+        assert_eq!(p2.len(), 2); // ß folds to ss → BOTH words match
+        assert_eq!(p2[0], (0, 7)); // "Straße" is 7 bytes (ß is 2)
+        assert_eq!(p2[1], (8, 15));
+    }
+
+    #[test]
+    fn fold_extra_table() {
+        assert_eq!(fold_plain("ß"), "ss");
+        assert_eq!(fold_plain("ẞ"), "ss"); // capital sharp s: lowercase → ß → ss
+        assert_eq!(fold_plain("ς"), "σ");
+        assert_eq!(fold_plain("ﬁ"), "fi");
+        assert_eq!(fold_plain("Straße"), fold_plain("STRASSE"));
+    }
+
+    #[test]
+    fn detects_bomless_utf16() {
+        let text = "Hello BOM-less world";
+        let le: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert_eq!(detect_encoding(&le).2, "utf-16le");
+        let be: Vec<u8> = text.encode_utf16().flat_map(u16::to_be_bytes).collect();
+        assert_eq!(detect_encoding(&be).2, "utf-16be");
+    }
+
+    #[test]
+    fn search_continuation_no_duplicates() {
+        let dir = tmpdir("cont");
+        for i in 0..3 {
+            let content = "needle\n".repeat(300);
+            std::fs::write(dir.join(format!("f{i}.txt")), content).unwrap();
+        }
+        let root = dir.to_string_lossy().to_string();
+        let r1 = search_files_core(&root, "needle", true, 0);
+        assert_eq!(r1.matches.len(), SEARCH_MAX_RESULTS);
+        let skip = r1.next_skip.expect("must be continuable");
+        let r2 = search_files_core(&root, "needle", true, skip);
+        // disjoint file sets → no duplicated matches
+        let s1: std::collections::HashSet<_> = r1.matches.iter().map(|m| m.path.clone()).collect();
+        let s2: std::collections::HashSet<_> = r2.matches.iter().map(|m| m.path.clone()).collect();
+        assert!(s1.is_disjoint(&s2), "continuation must not repeat files");
+        assert_eq!(r2.matches.len(), 300);
+        assert!(r2.next_skip.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn replace_preserves_bytes_except_spans() {
+        let dir = tmpdir("repl");
+        let path = dir.join("a.txt");
+        std::fs::write(&path, b"\xEF\xBB\xBFfoo\r\nbar foo\r\n").unwrap();
+        let root = dir.to_string_lossy().to_string();
+        let r = replace_files_core(&root, "foo", "BAZ", true).unwrap();
+        assert_eq!(r.results.len(), 1);
+        assert_eq!(r.results[0].count, 2);
+        assert!(r.skipped.is_empty());
+        let out = std::fs::read(&path).unwrap();
+        assert_eq!(out, b"\xEF\xBB\xBFBAZ\r\nbar BAZ\r\n"); // BOM + CRLF byte-identical
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    
+    #[test]
+    #[cfg(windows)]
+    fn assoc_roundtrip() {
+        let hkcu = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
+        let pre_existing = assoc_prog_id_registered(&hkcu);
+        let ext = format!("hxpt{}", std::process::id());
+        let _ = assoc_set(ext.clone(), false);
+        assert!(!ext_claimed(&hkcu, &ext));
+        assoc_set(ext.clone(), true).unwrap();
+        assert!(ext_claimed(&hkcu, &ext));
+        assoc_set(ext.clone(), false).unwrap();
+        assert!(!ext_claimed(&hkcu, &ext));
+        // cleanup: throwaway ext key + ProgID (only if the test created it)
+        let _ = hkcu.delete_subkey_all(format!(r"Software\Classes\.{}", ext));
+        if !pre_existing {
+            let _ = hkcu.delete_subkey_all(r"Software\Classes\HexPad.Document");
+        }
+    }
+
+    #[test]
+    fn plugins_dir_safe() {
+        let _ = std::fs::create_dir_all(plugins_dir_path());
+        let list = plugins_list().unwrap();
+        assert!(list.iter().all(|p| p.name.ends_with(".js")));
+        assert!(plugins_read("../settings.json".into()).is_err());
+        assert!(plugins_read("a/b.js".into()).is_err());
+    }
+}

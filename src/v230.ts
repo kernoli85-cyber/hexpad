@@ -63,6 +63,37 @@ export interface CatalogPluginEntry {
   available_locally: boolean;
 }
 
+export type PluginMenuTarget = "file" | "file.openSpecial" | "edit" | "view" | "tools" | "plugins";
+
+export interface PluginMenuItemDef {
+  menu: PluginMenuTarget;
+  id: string;
+  label?: string;
+  labelKey?: string;
+  shortcut?: string;
+  icon?: string;
+  order?: number;
+  onClick: () => void;
+}
+
+export interface PluginToolbarButtonDef {
+  id: string;
+  title?: string;
+  titleKey?: string;
+  iconSvg: string;
+  order?: number;
+  onClick: () => void;
+}
+
+export interface PluginWorkspaceModalOpts {
+  id?: string;
+  title?: string;
+  titleKey?: string;
+  width?: string;
+  height?: string;
+  render: (host: HTMLElement, close: () => void) => void;
+}
+
 interface LoadedPluginRecord {
   info: InstalledPluginInfo;
   docks: string[];
@@ -70,6 +101,8 @@ interface LoadedPluginRecord {
   statusItems: string[];
   contextMenus: string[];
   commands: { label: string; run: () => void }[];
+  menuItems: PluginMenuItemDef[];
+  toolbarButtons: PluginToolbarButtonDef[];
 }
 
 const isTauri = () => typeof (window as any).__TAURI_INTERNALS__ !== "undefined";
@@ -119,6 +152,79 @@ export function v230PaletteItems(): { label: string; run: () => void }[] {
     out.push(...rec.commands);
   }
   return out;
+}
+
+export function getPluginMenuItems(menu: PluginMenuTarget): { id: string; label: string; accel?: string; action: () => void; order: number }[] {
+  const out: { id: string; label: string; accel?: string; action: () => void; order: number }[] = [];
+  for (const rec of loadedPlugins.values()) {
+    for (const item of rec.menuItems) {
+      if (item.menu !== menu) continue;
+      const baseLabel = item.labelKey ? pluginT(item.labelKey, item.label || item.labelKey) : pluginT(item.label || item.id);
+      const label = item.icon ? `${item.icon} ${baseLabel}` : baseLabel;
+      out.push({
+        id: `plugin.${rec.info.id}.${item.id}`,
+        label,
+        accel: item.shortcut,
+        action: item.onClick,
+        order: item.order ?? 100,
+      });
+    }
+  }
+  out.sort((a, b) => a.order - b.order);
+  return out;
+}
+
+export function getPluginToolbarButtons(): { id: string; pluginId: string; title: string; iconSvg: string; order: number; onClick: () => void }[] {
+  const out: { id: string; pluginId: string; title: string; iconSvg: string; order: number; onClick: () => void }[] = [];
+  for (const rec of loadedPlugins.values()) {
+    for (const btn of rec.toolbarButtons) {
+      const title = btn.titleKey ? pluginT(btn.titleKey, btn.title || btn.titleKey) : pluginT(btn.title || rec.info.name);
+      out.push({
+        id: btn.id,
+        pluginId: rec.info.id,
+        title,
+        iconSvg: btn.iconSvg,
+        order: btn.order ?? 100,
+        onClick: btn.onClick,
+      });
+    }
+  }
+  out.sort((a, b) => a.order - b.order);
+  return out;
+}
+
+export function openPluginWorkspaceModal(opts: PluginWorkspaceModalOpts) {
+  const existingId = opts.id ? `v250-plugin-modal-${opts.id}` : "v250-plugin-modal-active";
+  document.getElementById(existingId)?.remove();
+  const backdrop = document.createElement("div");
+  backdrop.id = existingId;
+  backdrop.className = "modal-backdrop v250-ws-backdrop";
+  const close = () => {
+    window.removeEventListener("keydown", onKey);
+    backdrop.remove();
+  };
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key === "Escape") close();
+  };
+  window.addEventListener("keydown", onKey);
+  backdrop.addEventListener("click", e => {
+    if (e.target === backdrop) close();
+  });
+  const titleText = opts.titleKey ? pluginT(opts.titleKey, opts.title || opts.titleKey) : pluginT(opts.title || "Plugin");
+  backdrop.innerHTML = `
+    <div class="modal v250-ws-modal" role="dialog" style="width:${opts.width || "min(92vw, 960px)"};height:${opts.height || "min(86vh, 720px)"}">
+      <div class="modal-head v250-ws-head">
+        <h3 style="margin:0">${escHtml(titleText)}</h3>
+        <button type="button" class="v220-btn" id="v250-ws-close" aria-label="Close">✕</button>
+      </div>
+      <div class="v250-ws-body"></div>
+    </div>
+  `;
+  backdrop.querySelector("#v250-ws-close")?.addEventListener("click", close);
+  const bodyHost = backdrop.querySelector(".v250-ws-body") as HTMLElement;
+  document.body.appendChild(backdrop);
+  opts.render(bodyHost, close);
+  return close;
 }
 
 export function getActivePluginMenuEntries(): { label: string; action: () => void }[] {
@@ -264,10 +370,12 @@ async function loadSinglePlugin(info: InstalledPluginInfo): Promise<void> {
     statusItems: [],
     contextMenus: [],
     commands: [],
+    menuItems: [],
+    toolbarButtons: [],
   };
   const hostCtx = getV220Ctx();
   const scopedApi = {
-    apiVersion: "1.2.0",
+    apiVersion: "2.5.0",
     getLang: () => currentLang(),
     t: (key: string, fallback?: string) => pluginT(key, fallback),
     pluginId: info.id,
@@ -284,8 +392,32 @@ async function loadSinglePlugin(info: InstalledPluginInfo): Promise<void> {
       rec.views.push(def.id);
       registerView(def);
     },
-    registerFileHandler: (exts: string[], handler: (path: string, group?: number) => Promise<boolean>) => {
-      registerFileHandler(exts, handler, info.id);
+    registerFileHandler: (
+      extsOrDef: string[] | { extensions: string[]; label?: string; labelKey?: string; onOpen: (path: string, group?: number) => Promise<boolean> | boolean },
+      handler?: (path: string, group?: number) => Promise<boolean>
+    ) => {
+      if (Array.isArray(extsOrDef) && handler) {
+        registerFileHandler(extsOrDef, handler, info.id);
+      } else if (extsOrDef && !Array.isArray(extsOrDef) && Array.isArray(extsOrDef.extensions)) {
+        registerFileHandler(extsOrDef.extensions, async (p, g) => Boolean(await extsOrDef.onOpen(p, g)), info.id);
+      }
+    },
+    registerMenuItem: (def: PluginMenuItemDef) => {
+      if (!def || !def.id || !def.menu || typeof def.onClick !== "function") return;
+      rec.menuItems.push(def);
+    },
+    registerToolbarButton: (def: PluginToolbarButtonDef) => {
+      if (!def || !def.id || typeof def.onClick !== "function") return;
+      rec.toolbarButtons.push(def);
+    },
+    openWorkspaceModal: (opts: PluginWorkspaceModalOpts) => openPluginWorkspaceModal(opts),
+    mountPluginView: (host: HTMLElement, renderFn: (inner: HTMLElement) => void) => {
+      host.innerHTML = "";
+      const wrap = document.createElement("div");
+      wrap.className = "v220-tab-view";
+      host.appendChild(wrap);
+      renderFn(wrap);
+      return wrap;
     },
     registerStatusItem: (def: StatusItemDef) => {
       rec.statusItems.push(def.id);
@@ -382,7 +514,7 @@ async function renderPluginManager() {
       <div class="modal-head">
         <div>
           <h3 style="margin:0">${t("Plugins & Extensions")}</h3>
-          <div class="v220-muted" style="font-size:11.5px;margin-top:2px">${t("Modular Plugin Ecosystem")} · API v1.2.0 · ${t("Lean Core")} (${installed.length} ${t("Installed").toLowerCase()})</div>
+          <div class="v220-muted" style="font-size:11.5px;margin-top:2px">${t("Modular Plugin Ecosystem")} · API v2.5.0 · ${t("Lean Core")} (${installed.length} ${t("Installed").toLowerCase()})</div>
         </div>
         <div class="v220-row">
           <button type="button" class="v220-btn" id="pm-import-file">${t("Install from file (.hexpad-plugin)…")}</button>

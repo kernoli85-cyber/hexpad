@@ -53,7 +53,7 @@ import {
   tryHandlePluginFile, notifyDockActiveDocChanged, getPluginContextMenuItems,
 } from "./v220";
 import {
-  initV230, openPluginManager, getActivePluginMenuEntries, setOnPluginsChanged, v230PaletteItems,
+  initV230, openPluginManager, getActivePluginMenuEntries, getPluginMenuItems, getPluginToolbarButtons, setOnPluginsChanged, v230PaletteItems,
 } from "./v230";
 import {
   initV180,
@@ -4987,7 +4987,36 @@ function buildToolbar() {
   add("q-diff", "diff", `${t("Compare with another tab")} (${accelOf("tools.diff") ?? ""})`, openDiff);
   add("q-snip", "snip", t("Snippets"), openSnippets);
   add("q-tail", "tail", t("Live Log Tail"), () => { void toggleLiveLogTailForActive(); });
+  renderPluginToolbarSlot();
   updateToolbar();
+}
+
+function renderPluginToolbarSlot() {
+  const slot = document.getElementById("plugin-toolbar-slot");
+  if (!slot) return;
+  slot.innerHTML = "";
+  const btns = getPluginToolbarButtons();
+  if (!btns.length) {
+    slot.classList.add("hidden");
+    return;
+  }
+  slot.classList.remove("hidden");
+  const sep = document.createElement("span");
+  sep.className = "tb-sep";
+  slot.appendChild(sep);
+  for (const bdef of btns) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "qbtn icon plugin-qbtn";
+    b.id = `q-plugin-${bdef.id}`;
+    b.setAttribute("data-plugin-btn", bdef.id);
+    b.setAttribute("data-plugin-id", bdef.pluginId);
+    b.title = bdef.title;
+    b.setAttribute("aria-label", bdef.title);
+    b.innerHTML = bdef.iconSvg;
+    b.addEventListener("click", () => bdef.onClick());
+    slot.appendChild(b);
+  }
 }
 
 /* ---------- shortcut registry ---------- */
@@ -5332,7 +5361,15 @@ function menus(): [string, MenuEntry[]][] {
       { label: t("Open Special"), children: [
         { id: "file.openLarge", label: t("Large-File Mode…"), action: () => { void openFileInLargeMode(); } },
         { id: "file.openTail", label: t("Live Log Tail…"), action: () => { void openLiveLogTailTab(); } },
+        ...(() => {
+          const items = getPluginMenuItems("file.openSpecial");
+          return items.length ? [{ sep: true } as MenuEntry, ...items.map(it => ({ id: it.id, label: it.label, accel: it.accel, action: it.action }))] : [];
+        })(),
       ] },
+      ...(() => {
+        const items = getPluginMenuItems("file");
+        return items.length ? [...items.map(it => ({ id: it.id, label: it.label, accel: it.accel, action: it.action }))] : [];
+      })(),
       { label: t("Recent Files"), children: recentChildren },
       { label: t("Workspaces"), children: wsChildren },
       { sep: true },
@@ -5407,6 +5444,10 @@ function menus(): [string, MenuEntry[]][] {
         { id: "edit.trimTrailing", label: t("Trim Trailing Whitespace"), action: () => runActiveLineTool("trimTrailing"), enabled: () => !!activeDoc() },
       ] },
       { label: t("Format JSON"), action: formatJson, enabled: () => activeDoc()?.format === "json" },
+      ...(() => {
+        const items = getPluginMenuItems("edit");
+        return items.length ? [{ sep: true } as MenuEntry, ...items.map(it => ({ id: it.id, label: it.label, accel: it.accel, action: it.action }))] : [];
+      })(),
     ]],
     [t("View"), [
       { id: "view.toggle", label: t("Toggle View"), accel: accelOf("view.toggle") ?? undefined, action: toggleView },
@@ -5454,6 +5495,10 @@ function menus(): [string, MenuEntry[]][] {
       { label: t("Theme Editor…"), action: openVisualThemeEditor },
       { id: "view.sidebar", label: t("Folder sidebar"), accel: accelOf("view.sidebar") ?? undefined, checked: sidebarVisible, action: () => { void toggleSidebarUI(); } },
       { label: t("Status Bar"), checked: () => settings.showStatusbar, action: toggleStatusbar },
+      ...(() => {
+        const items = getPluginMenuItems("view");
+        return items.length ? [{ sep: true } as MenuEntry, ...items.map(it => ({ id: it.id, label: it.label, accel: it.accel, action: it.action }))] : [];
+      })(),
     ]],
     [t("Tools"), [
       { id: "tools.palette", label: t("Command Palette…"), accel: accelOf("tools.palette") ?? undefined, action: openPalette },
@@ -5468,10 +5513,16 @@ function menus(): [string, MenuEntry[]][] {
       { id: "tools.plugins", label: t("Plugins & Extensions…"), action: () => void openPluginManager() },
       { label: t("Installed Plugins & Panels"), children: (() => {
         const active = getActivePluginMenuEntries();
-        return active.length
-          ? active
+        const extra = getPluginMenuItems("plugins").map(it => ({ id: it.id, label: it.label, accel: it.accel, action: it.action }));
+        const combined = [...active, ...extra];
+        return combined.length
+          ? combined
           : [{ label: t("No plugins installed — Open Plugin Manager…"), action: () => void openPluginManager("catalog") }];
       })() },
+      ...(() => {
+        const items = getPluginMenuItems("tools");
+        return items.length ? [{ sep: true } as MenuEntry, ...items.map(it => ({ id: it.id, label: it.label, accel: it.accel, action: it.action }))] : [];
+      })(),
       { id: "tools.macros", label: t("Macro Recorder…"), action: openMacroModal },
       { id: "tools.macroRec", label: t("Start / Stop Macro Recording"), accel: accelOf("tools.macroRec") ?? undefined, action: () => { const on = toggleMacroRecordingQuick(); showV200Toast(on ? t("Macro recording started") : t("Macro recording stopped")); } },
       { id: "tools.macroPlay", label: t("Play Last Macro"), accel: accelOf("tools.macroPlay") ?? undefined, action: () => { const r = playLastMacroQuick(); showV200Toast(r.message); } },
@@ -6399,7 +6450,7 @@ document.getElementById("set-theme-editor")?.addEventListener("click", () => {
     toast: (msg, level) => showV200Toast(msg, level ?? "info"),
     pluginEnabled: (id) => settings.plugins[id] !== false,
   });
-  setOnPluginsChanged(() => { buildMenubarButtons(); });
+  setOnPluginsChanged(() => { buildMenubarButtons(); renderPluginToolbarSlot(); });
   void initV230();
   initV14({
     allDocs: () => docs.map(d => ({ id: d.id, name: d.name, path: d.path, format: d.format, getText: () => getText(d) })),
