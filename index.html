@@ -1,0 +1,351 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>HexPad</title>
+  </head>
+  <body>
+    <div id="app">
+      <div id="titlebar" class="custom-titlebar" data-tauri-drag-region>
+        <div class="tb-brand" data-tauri-drag-region>
+          <svg class="tb-app-icon" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+            <polygon points="12,1.8 21,7 21,17 12,22.2 3,17 3,7" fill="var(--accent)" opacity="0.22" stroke="var(--accent)" stroke-width="1.8" stroke-linejoin="round"/>
+            <path d="M8.5 8.5v7M15.5 8.5v7M8.5 12h7" stroke="var(--text)" stroke-width="2" stroke-linecap="round"/>
+          </svg>
+          <span class="tb-app-name" data-tauri-drag-region>HexPad</span>
+          <span id="titlebar-doc" class="tb-doc-title" data-tauri-drag-region></span>
+        </div>
+        <span id="titlebar-drag" class="tb-drag-spacer" data-tauri-drag-region></span>
+        <div id="win-controls" class="win-controls" aria-label="Window controls">
+          <button id="win-min" class="win-btn" type="button" title="Minimize" aria-label="Minimize">
+            <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.25"><path d="M2 6.5h8"/></svg>
+          </button>
+          <button id="win-max" class="win-btn" type="button" title="Maximize" aria-label="Maximize">
+            <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.25"><rect x="2" y="2" width="8" height="8" rx="1"/></svg>
+          </button>
+          <button id="win-close" class="win-btn win-btn-close" type="button" title="Close" aria-label="Close">
+            <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg>
+          </button>
+        </div>
+      </div>
+      <header id="menubar">
+        <span class="tb-spacer"></span>
+        <span id="qbuttons"></span>
+        <div id="theme-quick-section" class="menubar-right-sec">
+          <button id="q-theme" class="qbtn icon theme-toggle-btn" type="button" aria-label="Toggle theme"></button>
+        </div>
+      </header>
+      <div id="findbar" class="hidden">
+        <div class="find-row find-row-main">
+          <button id="find-toggle-replace" class="find-btn find-chev" type="button" aria-expanded="false" data-i18n-title="Toggle Replace (Ctrl+H)" title="Toggle Replace (Ctrl+H)">▸</button>
+          <div class="find-field">
+            <input id="find-input" data-i18n-placeholder="Find" placeholder="Find" autocomplete="off" spellcheck="false" />
+            <span id="find-count" class="find-count"></span>
+          </div>
+          <div class="find-toggles">
+            <button id="find-case" class="find-btn find-opt" type="button" aria-pressed="false" data-i18n-title="Match case" title="Match case">Aa</button>
+            <button id="find-word" class="find-btn find-opt" type="button" aria-pressed="false" data-i18n-title="Match whole word" title="Match whole word">ab</button>
+            <button id="find-regex" class="find-btn find-opt" type="button" aria-pressed="false" data-i18n-title="Regular expression" title="Regular expression">.*</button>
+          </div>
+          <div class="find-nav">
+            <button id="find-prev" class="find-btn" type="button" data-i18n-title="Previous match (Shift+Enter)" title="Previous match (Shift+Enter)">↑</button>
+            <button id="find-next" class="find-btn" type="button" data-i18n-title="Next match (Enter)" title="Next match (Enter)">↓</button>
+          </div>
+          <button id="find-close" class="find-btn find-close-btn" type="button" data-i18n-title="Close (Esc)" title="Close (Esc)">✕</button>
+        </div>
+        <div id="find-replace-row" class="find-row find-row-replace hidden">
+          <span class="find-chev-spacer"></span>
+          <div class="find-field">
+            <input id="replace-input" data-i18n-placeholder="Replace" placeholder="Replace" autocomplete="off" spellcheck="false" />
+          </div>
+          <div class="find-rep-actions">
+            <button id="find-replace" class="find-btn find-act" type="button" data-i18n="Replace">Replace</button>
+            <button id="find-replace-all" class="find-btn find-act primary-soft" type="button" data-i18n="Replace All">Replace All</button>
+          </div>
+        </div>
+        <div class="find-row find-row-scope">
+          <span class="find-chev-spacer"></span>
+          <div class="find-scope-pills" role="tablist" aria-label="Search scope">
+            <button type="button" class="find-scope-pill active" data-scope="doc" data-i18n="This Document">This Document</button>
+            <button type="button" class="find-scope-pill" data-scope="tabs" data-i18n="All Tabs">All Tabs</button>
+            <button type="button" class="find-scope-pill" data-scope="folder" data-i18n="Folder">Folder</button>
+          </div>
+          <div id="find-folder-row" class="find-folder-row hidden">
+            <span id="find-folder-path" class="find-folder-path" data-i18n="No folder selected">No folder selected</span>
+            <button id="find-folder" class="find-btn find-act" type="button" data-i18n="Browse…">Browse…</button>
+          </div>
+        </div>
+      </div>
+      <div id="find-results" class="hidden">
+        <div id="fr-head"></div>
+        <div id="fr-list"></div>
+      </div>
+      <div id="workspace-shell">
+        <div id="workspace-col">
+          <main id="workspace"></main>
+          <div id="dock-bottom-resizer" class="dock-resizer dock-resizer-h hidden" title="Drag to resize bottom panel"></div>
+          <aside id="dock-bottom" class="plugin-dock plugin-dock-bottom hidden" aria-label="Bottom Plugin Dock"></aside>
+        </div>
+        <div id="dock-right-resizer" class="dock-resizer dock-resizer-v hidden" title="Drag to resize side panel"></div>
+        <aside id="dock-right" class="plugin-dock plugin-dock-right hidden" aria-label="Side Plugin Dock"></aside>
+      </div>
+      <footer id="statusbar">
+        <span id="st-pos">Ln 1, Col 1</span>
+        <span id="st-chars">0 chars</span>
+        <span id="st-bytes">0 B</span>
+        <button type="button" id="st-tail" class="st-pill" title="Toggle Live Log Tail">Log Tail</button>
+        <span id="st-fmt" class="st-fmt" title="Document Format">TEXT</span>
+        <button type="button" id="st-eol" class="st-pill" title="Change Line Endings (EOL)">CRLF</button>
+        <button type="button" id="st-enc" class="st-pill" title="Change or Reopen with Encoding">UTF-8</button>
+        <span id="st-zoom" class="push-right">100%</span>
+      </footer>
+    </div>
+    <div id="print-source"></div>
+
+    <div class="modal-backdrop hidden" id="palette-modal">
+      <div class="palette">
+        <input id="palette-input" data-i18n-placeholder="Type a command…" placeholder="Type a command…" />
+        <div id="palette-list"></div>
+        <div class="palette-foot" data-i18n="↑↓ navigate · Enter run · Esc close">↑↓ navigate · Enter run · Esc close</div>
+      </div>
+    </div>
+
+    <div class="modal-backdrop hidden" id="shortcuts-modal">
+      <div class="modal sc-modal">
+        <h2 data-i18n="Keyboard Shortcuts">Keyboard Shortcuts</h2>
+        <input id="sc-filter" data-i18n-placeholder="Filter actions…" placeholder="Filter actions…" />
+        <div id="sc-list"></div>
+        <div class="modal-actions">
+          <button id="sc-reset-all" data-i18n="Reset all">Reset all</button>
+          <button class="primary" id="sc-close" data-i18n="Close">Close</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="modal-backdrop hidden" id="settings-modal">
+      <div class="modal settings-modal">
+        <h2 data-i18n="Settings">Settings</h2>
+        <div class="set-layout">
+          <nav class="set-nav" role="tablist" aria-orientation="vertical">
+            <button type="button" class="set-nav-item active" role="tab" aria-selected="true" data-set-tab="appearance" data-i18n="Appearance">Appearance</button>
+            <button type="button" class="set-nav-item" role="tab" aria-selected="false" data-set-tab="editor" data-i18n="Editor">Editor</button>
+            <button type="button" class="set-nav-item" role="tab" aria-selected="false" data-set-tab="system" data-i18n="Windows & System">Windows & System</button>
+            <button type="button" class="set-nav-item" role="tab" aria-selected="false" data-set-tab="backup" data-i18n="Backup & Data">Backup & Data</button>
+            <button type="button" class="set-nav-item" role="tab" aria-selected="false" data-set-tab="advanced" data-i18n="Advanced">Advanced</button>
+          </nav>
+          <div class="set-pages">
+            <section class="set-page active" role="tabpanel" data-set-page="appearance">
+              <h3 class="set-page-title" data-i18n="Appearance">Appearance</h3>
+              <label class="set-row"><span data-i18n="Theme">Theme</span>
+                <select id="set-theme">
+                  <option value="system" data-i18n="System">System</option>
+                  <option value="light" data-i18n="Light">Light</option>
+                  <option value="dark" data-i18n="Dark">Dark</option>
+                  <option value="nord">Nord</option>
+                  <option value="solarized-dark">Solarized Dark</option>
+                  <option value="catppuccin-mocha">Catppuccin Mocha</option>
+                  <option value="paper-light">Paper Light</option>
+                  <option value="high-contrast">High Contrast</option>
+                  <option value="custom" id="set-theme-custom" class="hidden" data-i18n="Custom theme">Custom theme</option>
+                </select>
+              </label>
+              <div class="set-row"><span data-i18n="Accent color">Accent color</span>
+                <div id="set-accent-swatches" class="accent-swatches" role="radiogroup" aria-label="Accent color"></div>
+              </div>
+              <div class="set-row"><span data-i18n="JSON Theme">JSON Theme</span>
+                <span class="set-btns">
+                  <button type="button" id="set-theme-editor" class="primary" data-i18n="Theme Editor…">Theme Editor…</button>
+                  <button type="button" id="set-theme-export" data-i18n="Export Theme…">Export Theme…</button>
+                  <button type="button" id="set-theme-import" data-i18n="Import Theme…">Import Theme…</button>
+                </span>
+              </div>
+              <div id="set-theme-status" class="set-theme-status hidden" role="status" aria-live="polite"></div>
+              <label class="set-row"><span data-i18n="Language">Language</span>
+                <select id="set-lang">
+                  <option value="system" data-i18n="System">System</option>
+                  <option value="en">English</option>
+                  <option value="de">Deutsch</option>
+                  <option value="fr">Français</option>
+                  <option value="es">Español</option>
+                  <option value="it">Italiano</option>
+                  <option value="pl">Polski</option>
+                  <option value="nl">Nederlands</option>
+                </select>
+              </label>
+              <label class="set-row"><span data-i18n="Default zoom">Default zoom</span>
+                <select id="set-zoom">
+                  <option value="0.8">80%</option><option value="1">100%</option>
+                  <option value="1.25">125%</option><option value="1.5">150%</option><option value="2">200%</option>
+                </select>
+              </label>
+              <label class="set-row"><span data-i18n="Show status bar">Show status bar</span><input type="checkbox" id="set-status" /></label>
+              <label class="set-row"><span data-i18n="Mica window effect (Windows 11)">Mica window effect (Windows 11)</span><input type="checkbox" id="set-mica" /></label>
+            </section>
+
+            <section class="set-page" role="tabpanel" data-set-page="editor">
+              <h3 class="set-page-title" data-i18n="Editor">Editor</h3>
+              <label class="set-row"><span data-i18n="Tab size">Tab size</span>
+                <select id="set-tabsize"><option value="2">2</option><option value="4">4</option><option value="8">8</option></select>
+              </label>
+              <label class="set-row"><span data-i18n="Word wrap by default">Word wrap by default</span><input type="checkbox" id="set-wrap" /></label>
+              <label class="set-row"><span data-i18n="Disk diff gutter (unsaved changes)">Disk diff gutter (unsaved changes)</span><input type="checkbox" id="set-diskdiff" /></label>
+            </section>
+
+            <section class="set-page" role="tabpanel" data-set-page="system">
+              <h3 class="set-page-title" data-i18n="Windows & System">Windows & System</h3>
+              <label class="set-row"><span data-i18n="Show tray icon">Show tray icon</span><input type="checkbox" id="set-tray" /></label>
+              <div class="set-row"><span data-i18n="Integration">Integration</span>
+                <span class="set-btns">
+                  <button type="button" id="set-assoc" data-i18n="File associations…">File associations…</button>
+                  <button type="button" id="set-plugins" data-i18n="Plugins…">Plugins…</button>
+                </span>
+              </div>
+            </section>
+
+            <section class="set-page" role="tabpanel" data-set-page="backup">
+              <h3 class="set-page-title" data-i18n="Backup & Data">Backup & Data</h3>
+              <div class="set-row">
+                <span>
+                  <span data-i18n="Portable Mode">Portable Mode</span>
+                  <span id="set-portable-badge" class="v18-badge v18-badge-ok" style="margin-left:6px">Installed</span>
+                </span>
+                <span class="set-btns">
+                  <button type="button" id="set-portable-toggle" data-i18n="Toggle Portable">Toggle Portable</button>
+                </span>
+              </div>
+              <div class="v18-set-subpath"><code id="set-portable-path">—</code></div>
+              <div class="set-row"><span data-i18n="Profile bundle (.hexpad-profile.json)">Profile bundle (.hexpad-profile.json)</span>
+                <span class="set-btns">
+                  <button type="button" id="set-export" data-i18n="Export Profile…">Export Profile…</button>
+                  <button type="button" id="set-import" data-i18n="Import Profile…">Import Profile…</button>
+                </span>
+              </div>
+              <div class="set-row">
+                <span>
+                  <span data-i18n="Plugin API">Plugin API</span>
+                  <span class="v18-badge v18-badge-ok" style="margin-left:6px">v1.2.0 STABLE</span>
+                </span>
+                <span class="set-btns">
+                  <button type="button" id="set-plugin-manage" data-i18n="Manage Plugins…">Manage Plugins…</button>
+                  <button type="button" id="set-plugin-reload" data-i18n="Reload">Reload</button>
+                </span>
+              </div>
+              <div class="v18-set-subpath"><span id="set-plugin-api-summary" class="v18-muted">API v1.2.0 STABLE</span></div>
+              <div class="set-row"><span data-i18n="Snapshots & Recovery">Snapshots & Recovery</span>
+                <span class="set-btns">
+                  <button type="button" id="set-open-snapshots" data-i18n="Version Snapshots…">Version Snapshots…</button>
+                  <button type="button" id="set-open-diag" data-i18n="Diagnostics…">Diagnostics…</button>
+                </span>
+              </div>
+            </section>
+
+            <section class="set-page" role="tabpanel" data-set-page="advanced">
+              <h3 class="set-page-title" data-i18n="Editor Features">Editor Features</h3>
+              <label class="set-row"><span data-i18n="Minimap">Minimap</span><input type="checkbox" id="set-minimap" /></label>
+              <label class="set-row"><span data-i18n="Sticky scroll">Sticky scroll</span><input type="checkbox" id="set-sticky" /></label>
+              <label class="set-row"><span data-i18n="Sticky scroll max lines">Sticky scroll max lines</span>
+                <select id="set-sticky-max">
+                  <option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option>
+                </select>
+              </label>
+              <label class="set-row"><span data-i18n="Git gutter (interactive hunks)">Git gutter (interactive hunks)</span><input type="checkbox" id="set-git" /></label>
+            </section>
+          </div>
+        </div>
+        <div class="modal-actions">
+          <button type="button" id="set-cancel" data-i18n="Cancel">Cancel</button>
+          <button type="button" id="set-save" class="primary" data-i18n="Save">Save</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="modal-backdrop hidden" id="diff-modal">
+      <div class="modal diff-modal">
+        <h2 id="diff-title">Compare</h2>
+        <div id="diff-choose"></div>
+        <div id="diff-body" class="diff-body"></div>
+        <div class="modal-actions"><button class="primary" id="diff-ok" data-i18n="Close">Close</button></div>
+      </div>
+    </div>
+
+    <div class="modal-backdrop hidden" id="snippets-modal">
+      <div class="modal snip-modal">
+        <div class="snip-head">
+          <h2 data-i18n="Snippets">Snippets</h2>
+          <span class="snip-tip" data-i18n="Type trigger in editor and press Tab to expand">Type trigger in editor and press Tab to expand</span>
+        </div>
+        <div class="snip-layout-v2">
+          <div class="snip-sidebar">
+            <input id="snip-search" type="search" data-i18n-placeholder="Search snippets…" placeholder="Search snippets…" />
+            <div id="snip-items" class="snip-items"></div>
+            <button type="button" id="snip-new" class="snip-new-btn" data-i18n="+ New Snippet">+ New Snippet</button>
+          </div>
+          <div class="snip-editor">
+            <div class="snip-field-row">
+              <label class="snip-field">
+                <span data-i18n="Trigger (Shortcut)">Trigger (Shortcut)</span>
+                <input id="snip-name" data-i18n-placeholder="e.g. fn, log, sig" placeholder="e.g. fn, log, sig" autocomplete="off" spellcheck="false" />
+              </label>
+              <label class="snip-field">
+                <span data-i18n="Language / Scope">Language / Scope</span>
+                <select id="snip-lang">
+                  <option value="all" data-i18n="All languages">All languages</option>
+                  <option value="javascript">JavaScript / TS</option>
+                  <option value="markdown">Markdown</option>
+                  <option value="json">JSON</option>
+                  <option value="html">HTML / CSS</option>
+                  <option value="python">Python</option>
+                  <option value="rust">Rust</option>
+                  <option value="text" data-i18n="Plain Text">Plain Text</option>
+                </select>
+              </label>
+            </div>
+            <label class="snip-field">
+              <span data-i18n="Description">Description</span>
+              <input id="snip-desc" data-i18n-placeholder="Short description of what this snippet inserts" placeholder="Short description of what this snippet inserts" />
+            </label>
+            <div class="snip-field">
+              <div class="snip-body-head">
+                <span data-i18n="Snippet Body">Snippet Body</span>
+                <div class="snip-chips">
+                  <button type="button" class="snip-chip" data-token="${1:text}">+ ${1:text}</button>
+                  <button type="button" class="snip-chip" data-token="${2|optA,optB|}">+ ${2|optA,optB|}</button>
+                  <button type="button" class="snip-chip" data-token="$0">+ $0</button>
+                </div>
+              </div>
+              <textarea id="snip-content" rows="6" spellcheck="false" data-i18n-placeholder="Snippet content…" placeholder="Snippet content…"></textarea>
+            </div>
+            <div class="snip-preview-wrap">
+              <span class="snip-preview-label" data-i18n="Live Preview">Live Preview</span>
+              <pre id="snip-preview" class="snip-preview"></pre>
+            </div>
+          </div>
+        </div>
+        <div class="modal-actions snip-actions">
+          <div class="snip-actions-left">
+            <button type="button" id="snip-dup" data-i18n="Duplicate">Duplicate</button>
+            <button type="button" id="snip-delete" class="danger-soft" data-i18n="Delete">Delete</button>
+          </div>
+          <div class="snip-actions-right">
+            <button type="button" id="snip-insert" data-i18n="Insert in Editor">Insert in Editor</button>
+            <button type="button" id="snip-save" class="primary" data-i18n="Save">Save</button>
+            <button type="button" id="snip-close" data-i18n="Close">Close</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="modal-backdrop hidden" id="about-modal">
+      <div class="modal">
+        <h2>HexPad</h2>
+        <p class="about" id="about-version"><strong>HexPad v2.2.0 — Native Plugin Architecture &amp; Powerhouse Suite</strong></p>
+        <p class="about" data-i18n="A local-first text, Markdown, JSON, CSV & hex editor built with Tauri.">The Swiss-Army-Knife text, code, structured-data & dual-split hex editor built with Tauri.</p>
+        <p class="about v200-constitution"><strong>v2 Constitution:</strong> Everything works offline · No telemetry ever · Byte-faithful by default · Cross-platform (Windows, macOS, Linux) · Plugin API v1.2.0 STABLE.</p>
+        <div class="modal-actions"><button class="primary" id="about-ok" data-i18n="OK">OK</button></div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

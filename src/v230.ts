@@ -1,0 +1,567 @@
+// HexPad v2.3.0 — Modular Plugin Manager & Dynamic Plugin Runtime
+// Core starts with 0 hardcoded plugins; installed plugins load dynamically from plugins/<id>/
+
+import { invoke } from "@tauri-apps/api/core";
+import {
+  escHtml,
+  humanBytes,
+  registerDockPanel,
+  unregisterDockPanel,
+  registerView,
+  unregisterView,
+  registerFileHandler,
+  unregisterFileHandlersFor,
+  registerStatusItem,
+  removeStatusItem,
+  registerContextMenu,
+  unregisterContextMenu,
+  openDockPanel,
+  openNativePlugin,
+  getV220Ctx,
+  type DockPanelDef,
+  type PluginViewDef,
+  type StatusItemDef,
+  type ContextMenuDef,
+} from "./v220";
+
+export interface InstalledPluginInfo {
+  id: string;
+  name: string;
+  version: string;
+  kind: "js" | "native" | string;
+  mode: "dock" | "tab" | string;
+  description: string;
+  category: string;
+  extensions: string[];
+  entry: string;
+  helper: string | null;
+  helper_present: boolean;
+  icon: string;
+  size_bytes: number;
+  enabled: boolean;
+  install_path: string;
+  source: "user" | "bundled" | string;
+}
+
+export interface CatalogPluginEntry {
+  id: string;
+  name: string;
+  version: string;
+  kind: "js" | "native" | string;
+  mode: "dock" | "tab" | string;
+  description: string;
+  category: string;
+  extensions: string[];
+  entry: string;
+  helper: string | null;
+  icon: string;
+  size_kb: number;
+  installed: boolean;
+  enabled: boolean;
+  available_locally: boolean;
+}
+
+interface LoadedPluginRecord {
+  info: InstalledPluginInfo;
+  docks: string[];
+  views: string[];
+  statusItems: string[];
+  contextMenus: string[];
+  commands: { label: string; run: () => void }[];
+}
+
+const isTauri = () => typeof (window as any).__TAURI_INTERNALS__ !== "undefined";
+const WEB_STORE_KEY = "hexpad.webPlugins.v230";
+
+interface WebPluginStore {
+  installed: Record<string, { info: InstalledPluginInfo; code: string }>;
+}
+
+function loadWebStore(): WebPluginStore {
+  try {
+    const raw = localStorage.getItem(WEB_STORE_KEY);
+    if (raw) return JSON.parse(raw);
+  } catch { /* ignore */ }
+  return { installed: {} };
+}
+
+function saveWebStore(st: WebPluginStore) {
+  try { localStorage.setItem(WEB_STORE_KEY, JSON.stringify(st)); } catch { /* ignore */ }
+}
+
+const loadedPlugins = new Map<string, LoadedPluginRecord>();
+let installedCache: InstalledPluginInfo[] = [];
+let onPluginsChangedCb: (() => void) | null = null;
+
+export function setOnPluginsChanged(cb: () => void) {
+  onPluginsChangedCb = cb;
+}
+
+export function getLoadedPluginIds(): string[] {
+  return [...loadedPlugins.keys()];
+}
+
+export function getInstalledPluginsSnapshot(): InstalledPluginInfo[] {
+  return [...installedCache];
+}
+
+export function isModularPluginActive(pluginId: string): boolean {
+  return loadedPlugins.has(pluginId);
+}
+
+export function v230PaletteItems(): { label: string; run: () => void }[] {
+  const out: { label: string; run: () => void }[] = [
+    { label: "Plugins: Manage & Install Plugins…", run: () => void openPluginManager() },
+  ];
+  for (const rec of loadedPlugins.values()) {
+    out.push(...rec.commands);
+  }
+  return out;
+}
+
+export function getActivePluginMenuEntries(): { label: string; action: () => void }[] {
+  const out: { label: string; action: () => void }[] = [];
+  for (const rec of loadedPlugins.values()) {
+    const p = rec.info;
+    const modeTag = p.mode === "tab" ? "Tab" : "Docked";
+    out.push({
+      label: `${p.icon || "🧩"} ${p.name} (${modeTag})`,
+      action: () => {
+        if (rec.docks.length) openDockPanel(rec.docks[0]);
+        else void openNativePlugin(p.id);
+      },
+    });
+  }
+  return out;
+}
+
+/* ---------- Backend / Browser-Preview Bridge ---------- */
+
+export async function listInstalledPlugins(): Promise<InstalledPluginInfo[]> {
+  if (isTauri()) {
+    installedCache = await invoke<InstalledPluginInfo[]>("plugin_list_installed");
+    return installedCache;
+  }
+  const st = loadWebStore();
+  installedCache = Object.values(st.installed).map(x => x.info);
+  return installedCache;
+}
+
+async function readPluginCode(pluginId: string): Promise<string> {
+  if (isTauri()) {
+    return await invoke<string>("plugin_read_entry", { pluginId });
+  }
+  const st = loadWebStore();
+  const item = st.installed[pluginId];
+  if (!item) throw new Error(`Plugin '${pluginId}' not installed`);
+  return item.code;
+}
+
+export async function listPluginCatalog(): Promise<CatalogPluginEntry[]> {
+  if (isTauri()) {
+    return await invoke<CatalogPluginEntry[]>("plugin_list_catalog");
+  }
+  const st = loadWebStore();
+  try {
+    const res = await fetch("/official-plugins/catalog.json");
+    if (!res.ok) return [];
+    const arr = (await res.json()) as CatalogPluginEntry[];
+    return arr.map(c => ({
+      ...c,
+      installed: Boolean(st.installed[c.id]),
+      enabled: Boolean(st.installed[c.id]?.info.enabled),
+      available_locally: true,
+    }));
+  } catch {
+    return [];
+  }
+}
+
+export async function installPluginFromCatalog(pluginId: string): Promise<InstalledPluginInfo> {
+  if (isTauri()) {
+    const info = await invoke<InstalledPluginInfo>("plugin_install_from_catalog", { pluginId });
+    await reloadAllInstalledPlugins();
+    return info;
+  }
+  const cat = await listPluginCatalog();
+  const item = cat.find(c => c.id === pluginId);
+  if (!item) throw new Error(`Plugin '${pluginId}' not found in catalog`);
+  const codeRes = await fetch(`/official-plugins/${pluginId}/${item.entry || "plugin.js"}`);
+  if (!codeRes.ok) throw new Error(`Failed to fetch plugin script for '${pluginId}'`);
+  const code = await codeRes.text();
+  const info: InstalledPluginInfo = {
+    id: item.id,
+    name: item.name,
+    version: item.version,
+    kind: item.kind,
+    mode: item.mode,
+    description: item.description,
+    category: item.category,
+    extensions: item.extensions || [],
+    entry: item.entry || "plugin.js",
+    helper: item.helper || null,
+    helper_present: false,
+    icon: item.icon || "🧩",
+    size_bytes: code.length,
+    enabled: true,
+    install_path: `browser://plugins/${item.id}`,
+    source: "user",
+  };
+  const st = loadWebStore();
+  st.installed[pluginId] = { info, code };
+  saveWebStore(st);
+  await reloadAllInstalledPlugins();
+  return info;
+}
+
+export async function setPluginEnabled(pluginId: string, enabled: boolean): Promise<void> {
+  if (isTauri()) {
+    await invoke<boolean>("plugin_set_enabled", { pluginId, enabled });
+  } else {
+    const st = loadWebStore();
+    if (st.installed[pluginId]) {
+      st.installed[pluginId].info.enabled = enabled;
+      saveWebStore(st);
+    }
+  }
+  await reloadAllInstalledPlugins();
+}
+
+export async function uninstallPlugin(pluginId: string): Promise<void> {
+  unloadPlugin(pluginId);
+  if (isTauri()) {
+    await invoke<boolean>("plugin_uninstall", { pluginId });
+  } else {
+    const st = loadWebStore();
+    delete st.installed[pluginId];
+    saveWebStore(st);
+  }
+  await reloadAllInstalledPlugins();
+}
+
+/* ---------- Dynamic Plugin Loader / Unloader ---------- */
+
+export function unloadPlugin(pluginId: string) {
+  const rec = loadedPlugins.get(pluginId);
+  if (!rec) return;
+  for (const d of rec.docks) unregisterDockPanel(d);
+  for (const v of rec.views) unregisterView(v);
+  for (const s of rec.statusItems) removeStatusItem(s);
+  for (const cm of rec.contextMenus) unregisterContextMenu(cm);
+  unregisterFileHandlersFor(pluginId);
+  loadedPlugins.delete(pluginId);
+}
+
+async function loadSinglePlugin(info: InstalledPluginInfo): Promise<void> {
+  unloadPlugin(info.id);
+  const code = await readPluginCode(info.id);
+  const rec: LoadedPluginRecord = {
+    info,
+    docks: [],
+    views: [],
+    statusItems: [],
+    contextMenus: [],
+    commands: [],
+  };
+  const hostCtx = getV220Ctx();
+  const scopedApi = {
+    apiVersion: "1.2.0",
+    pluginId: info.id,
+    esc: escHtml,
+    humanBytes,
+    toast: (msg: string, level: "info" | "ok" | "warn" | "error" = "info") => hostCtx?.toast(msg, level),
+    openDockPanel,
+    openPluginViewTab: (opts: any) => hostCtx?.openPluginViewTab(opts),
+    registerDockPanel: (def: DockPanelDef) => {
+      rec.docks.push(def.id);
+      registerDockPanel(def);
+    },
+    registerView: (def: PluginViewDef) => {
+      rec.views.push(def.id);
+      registerView(def);
+    },
+    registerFileHandler: (exts: string[], handler: (path: string, group?: number) => Promise<boolean>) => {
+      registerFileHandler(exts, handler, info.id);
+    },
+    registerStatusItem: (def: StatusItemDef) => {
+      rec.statusItems.push(def.id);
+      registerStatusItem(def);
+    },
+    registerContextMenu: (def: ContextMenuDef) => {
+      rec.contextMenus.push(def.id);
+      registerContextMenu(def);
+    },
+    registerCommand: (label: string, run: () => void) => {
+      rec.commands.push({ label, run });
+    },
+    invokeHelper: async (action: string, payload: unknown = {}) => {
+      if (!isTauri()) {
+        throw new Error("Native plugin helpers require the desktop HexPad app");
+      }
+      return await invoke("plugin_invoke_helper", { pluginId: info.id, action, payload });
+    },
+    pickFile: async (title: string, filters: [string, string[]][], save = false, defaultName?: string) => {
+      if (!isTauri()) return null;
+      return await invoke<string | null>("plugin_file_dialog", {
+        title,
+        filters,
+        save,
+        defaultName: defaultName ?? null,
+      });
+    },
+  };
+
+  const fn = new Function("api", code);
+  fn(scopedApi);
+  loadedPlugins.set(info.id, rec);
+}
+
+export async function reloadAllInstalledPlugins(): Promise<InstalledPluginInfo[]> {
+  for (const id of [...loadedPlugins.keys()]) unloadPlugin(id);
+  const installed = await listInstalledPlugins();
+  for (const info of installed) {
+    if (!info.enabled) continue;
+    try {
+      await loadSinglePlugin(info);
+    } catch (e) {
+      getV220Ctx()?.toast(`Failed to load plugin '${info.name}': ${e}`, "error");
+    }
+  }
+  onPluginsChangedCb?.();
+  return installed;
+}
+
+/* ---------- In-App Plugin Manager UI ---------- */
+
+let pmModal: HTMLDivElement | null = null;
+let pmActiveTab: "installed" | "catalog" = "installed";
+let pmSearch = "";
+
+export function closePluginManager() {
+  if (pmModal) {
+    pmModal.classList.add("hidden");
+  }
+}
+
+export async function openPluginManager(initialTab?: "installed" | "catalog") {
+  if (initialTab) pmActiveTab = initialTab;
+  if (!pmModal) {
+    pmModal = document.createElement("div");
+    pmModal.id = "v230-plugin-manager";
+    pmModal.className = "modal-backdrop hidden";
+    pmModal.addEventListener("click", e => {
+      if (e.target === pmModal) closePluginManager();
+    });
+    document.body.appendChild(pmModal);
+  }
+  pmModal.classList.remove("hidden");
+  await renderPluginManager();
+}
+
+async function renderPluginManager() {
+  if (!pmModal) return;
+  const [installed, catalog] = await Promise.all([listInstalledPlugins(), listPluginCatalog()]);
+  const q = pmSearch.trim().toLowerCase();
+  const filtInstalled = installed.filter(p => !q || p.name.toLowerCase().includes(q) || p.description.toLowerCase().includes(q) || p.id.includes(q));
+  const filtCatalog = catalog.filter(p => !q || p.name.toLowerCase().includes(q) || p.description.toLowerCase().includes(q) || p.id.includes(q));
+
+  pmModal.innerHTML = `
+    <div class="modal v230-pm-modal" role="dialog" aria-label="HexPad Plugin Manager">
+      <div class="modal-head">
+        <div>
+          <h3 style="margin:0">Plugins & Extensions</h3>
+          <div class="v220-muted" style="font-size:11.5px;margin-top:2px">Modular Plugin Ecosystem · API v1.2.0 · Lean Core (${installed.length} installed)</div>
+        </div>
+        <div class="v220-row">
+          <button type="button" class="v220-btn" id="pm-import-file">Install from file (.hexpad-plugin)…</button>
+          <button type="button" class="v220-btn" id="pm-close">✕</button>
+        </div>
+      </div>
+      <div class="v230-pm-toolbar">
+        <div class="v230-pm-tabs">
+          <button type="button" class="v230-pm-tab ${pmActiveTab === "installed" ? "active" : ""}" data-pm-tab="installed">Installed (${installed.length})</button>
+          <button type="button" class="v230-pm-tab ${pmActiveTab === "catalog" ? "active" : ""}" data-pm-tab="catalog">Catalog / Install (${catalog.length})</button>
+        </div>
+        <input id="pm-search" class="v220-inp" style="max-width:240px" placeholder="Search plugins…" value="${escHtml(pmSearch)}" />
+      </div>
+      <div class="v230-pm-body">
+        ${pmActiveTab === "installed" ? renderInstalledList(filtInstalled) : renderCatalogList(filtCatalog)}
+      </div>
+    </div>
+  `;
+
+  pmModal.querySelector("#pm-close")?.addEventListener("click", closePluginManager);
+  pmModal.querySelectorAll("[data-pm-tab]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      pmActiveTab = btn.getAttribute("data-pm-tab") as "installed" | "catalog";
+      void renderPluginManager();
+    });
+  });
+  const searchEl = pmModal.querySelector("#pm-search") as HTMLInputElement | null;
+  searchEl?.addEventListener("input", () => {
+    pmSearch = searchEl.value;
+    void renderPluginManager();
+  });
+
+  pmModal.querySelector("#pm-import-file")?.addEventListener("click", async () => {
+    try {
+      if (isTauri()) {
+        const picked = await invoke<string | null>("plugin_pick_package");
+        if (!picked) return;
+        const info = await invoke<InstalledPluginInfo>("plugin_install_from_folder_or_file", { path: picked });
+        await reloadAllInstalledPlugins();
+        getV220Ctx()?.toast(`Installed plugin: ${info.name}`, "ok");
+        pmActiveTab = "installed";
+        await renderPluginManager();
+      } else {
+        const inp = document.createElement("input");
+        inp.type = "file";
+        inp.accept = ".hexpad-plugin,.json";
+        inp.onchange = async () => {
+          const f = inp.files?.[0];
+          if (!f) return;
+          const pkg = JSON.parse(await f.text());
+          const m = pkg.manifest;
+          const info: InstalledPluginInfo = {
+            id: m.id, name: m.name, version: m.version || "1.0.0",
+            kind: m.kind || "js", mode: m.mode || "dock",
+            description: m.description || "", category: m.category || "Community",
+            extensions: m.extensions || [], entry: m.entry || "plugin.js",
+            helper: m.helper || null, helper_present: false, icon: m.icon || "🧩",
+            size_bytes: (pkg.code || "").length, enabled: true,
+            install_path: `browser://plugins/${m.id}`, source: "user",
+          };
+          const st = loadWebStore();
+          st.installed[m.id] = { info, code: pkg.code || "" };
+          saveWebStore(st);
+          await reloadAllInstalledPlugins();
+          getV220Ctx()?.toast(`Installed plugin: ${info.name}`, "ok");
+          pmActiveTab = "installed";
+          await renderPluginManager();
+        };
+        inp.click();
+      }
+    } catch (e) {
+      getV220Ctx()?.toast(`Import failed: ${e}`, "error");
+    }
+  });
+
+  // Wire Install buttons
+  pmModal.querySelectorAll("[data-pm-install]").forEach(btn => {
+    btn.addEventListener("click", async () => {
+      const id = btn.getAttribute("data-pm-install")!;
+      try {
+        const info = await installPluginFromCatalog(id);
+        getV220Ctx()?.toast(`Installed & activated "${info.name}"`, "ok");
+        await renderPluginManager();
+      } catch (e) {
+        getV220Ctx()?.toast(`Install failed: ${e}`, "error");
+      }
+    });
+  });
+
+  // Wire Open buttons
+  pmModal.querySelectorAll("[data-pm-open]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const id = btn.getAttribute("data-pm-open")!;
+      closePluginManager();
+      void openNativePlugin(id);
+    });
+  });
+
+  // Wire Enable / Disable buttons
+  pmModal.querySelectorAll("[data-pm-toggle]").forEach(btn => {
+    btn.addEventListener("click", async () => {
+      const id = btn.getAttribute("data-pm-toggle")!;
+      const next = btn.getAttribute("data-pm-next") === "1";
+      try {
+        await setPluginEnabled(id, next);
+        getV220Ctx()?.toast(`Plugin ${next ? "enabled" : "disabled"}: ${id}`, "info");
+        await renderPluginManager();
+      } catch (e) {
+        getV220Ctx()?.toast(String(e), "error");
+      }
+    });
+  });
+
+  // Wire Uninstall buttons
+  pmModal.querySelectorAll("[data-pm-uninstall]").forEach(btn => {
+    btn.addEventListener("click", async () => {
+      const id = btn.getAttribute("data-pm-uninstall")!;
+      try {
+        await uninstallPlugin(id);
+        getV220Ctx()?.toast(`Uninstalled plugin: ${id}`, "ok");
+        await renderPluginManager();
+      } catch (e) {
+        getV220Ctx()?.toast(`Uninstall failed: ${e}`, "error");
+      }
+    });
+  });
+
+  // Wire "Browse Catalog" shortcut in empty Installed state
+  pmModal.querySelector("#pm-go-catalog")?.addEventListener("click", () => {
+    pmActiveTab = "catalog";
+    void renderPluginManager();
+  });
+}
+
+function renderInstalledList(items: InstalledPluginInfo[]): string {
+  if (!items.length) {
+    return `
+      <div class="v230-pm-empty">
+        <div style="font-size:28px;margin-bottom:6px">🧩</div>
+        <strong>No plugins installed yet — HexPad is running in Lean Core mode.</strong>
+        <p class="v220-muted" style="margin:6px 0 12px">Install only the plugins you actually need from the Catalog or import a <code>.hexpad-plugin</code> file.</p>
+        <button type="button" class="v220-btn v220-btn-primary" id="pm-go-catalog">Browse Official Catalog</button>
+      </div>
+    `;
+  }
+  return `<div class="v230-pm-grid">${items.map(p => `
+    <div class="v230-pm-card" data-plugin-id="${escHtml(p.id)}">
+      <div class="v230-pm-card-head">
+        <div class="v230-pm-title"><span>${p.icon || "🧩"}</span> <strong>${escHtml(p.name)}</strong> <span class="v220-muted">v${escHtml(p.version)}</span></div>
+        <div class="v230-pm-badges">
+          <span class="v230-badge ${p.enabled ? "ok" : "muted"}">${p.enabled ? "Active" : "Disabled"}</span>
+          <span class="v230-badge">${p.mode === "tab" ? "Native Tab" : "Docked Panel"}</span>
+          <span class="v230-badge">${p.kind === "native" ? "Native" : "JS"} · ${humanBytes(p.size_bytes)}</span>
+        </div>
+      </div>
+      <div class="v230-pm-desc">${escHtml(p.description)}</div>
+      <div class="v230-pm-actions">
+        ${p.enabled ? `<button type="button" class="v220-btn v220-btn-primary" data-pm-open="${escHtml(p.id)}">Open</button>` : ""}
+        <button type="button" class="v220-btn" data-pm-toggle="${escHtml(p.id)}" data-pm-next="${p.enabled ? "0" : "1"}">${p.enabled ? "Disable" : "Enable"}</button>
+        <button type="button" class="v220-btn v230-btn-danger" data-pm-uninstall="${escHtml(p.id)}">Uninstall</button>
+      </div>
+    </div>
+  `).join("")}</div>`;
+}
+
+function renderCatalogList(items: CatalogPluginEntry[]): string {
+  if (!items.length) {
+    return `<div class="v230-pm-empty"><strong>Catalog not found alongside HexPad.</strong><p class="v220-muted">Use "Install from file (.hexpad-plugin)…" to install any plugin package.</p></div>`;
+  }
+  return `<div class="v230-pm-grid">${items.map(p => `
+    <div class="v230-pm-card" data-catalog-id="${escHtml(p.id)}">
+      <div class="v230-pm-card-head">
+        <div class="v230-pm-title"><span>${p.icon || "🧩"}</span> <strong>${escHtml(p.name)}</strong> <span class="v220-muted">v${escHtml(p.version)}</span></div>
+        <div class="v230-pm-badges">
+          <span class="v230-badge ${p.installed ? (p.enabled ? "ok" : "muted") : "avail"}">${p.installed ? (p.enabled ? "Installed" : "Disabled") : "Available"}</span>
+          <span class="v230-badge">${p.mode === "tab" ? "Native Tab" : "Docked Panel"}</span>
+          <span class="v230-badge">${p.kind === "native" ? "Native" : "JS"} · ~${p.size_kb >= 1024 ? (p.size_kb / 1024).toFixed(1) + " MB" : p.size_kb + " KB"}</span>
+        </div>
+      </div>
+      <div class="v230-pm-desc">${escHtml(p.description)}</div>
+      <div class="v230-pm-actions">
+        ${p.installed
+          ? `<button type="button" class="v220-btn" data-pm-open="${escHtml(p.id)}">Open</button>
+             <button type="button" class="v220-btn v230-btn-danger" data-pm-uninstall="${escHtml(p.id)}">Uninstall</button>`
+          : `<button type="button" class="v220-btn v220-btn-primary" data-pm-install="${escHtml(p.id)}">Install</button>`
+        }
+      </div>
+    </div>
+  `).join("")}</div>`;
+}
+
+export async function initV230(): Promise<void> {
+  await reloadAllInstalledPlugins();
+}

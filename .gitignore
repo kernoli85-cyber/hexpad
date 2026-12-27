@@ -1,0 +1,34 @@
+# Dependencies & build output
+node_modules/
+dist/
+dist-ssr/
+src-tauri/target/
+src-tauri/gen/schemas/
+
+# Official plugins are maintained in https://github.com/kernoli85-cyber/hexpad-plugins
+# and checked out as ./official-plugins only for bundling the Windows installer.
+official-plugins/
+*.hexpad-plugin
+
+# Compiled binaries
+*.exe
+*.dll
+*.pdb
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+
+# Local version backups
+v[0-9]*/
+V[0-9]*/
+
+# Editor / OS files
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+Thumbs.db
+*.local
+*.sw?
