@@ -1070,6 +1070,7 @@ export function openMacroModal() {
           <span id="macro-status" class="v18-status"></span>
           <div class="modal-actions" style="margin:0">
             <button type="button" id="macro-save">${t("Save Macro")}</button>
+            <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px"><span>${t("Repeat")}</span><input id="macro-repeat" type="number" min="1" max="500" value="1" style="width:54px;padding:3px 6px" /></label>
             <button type="button" id="macro-run" class="primary">${t("Run on Editor")}</button>
             <button type="button" id="macro-close">${t("Close")}</button>
           </div>
@@ -1114,9 +1115,16 @@ export function openMacroModal() {
       try {
         const steps = JSON.parse(macroModal!.querySelector<HTMLTextAreaElement>("#macro-script")!.value);
         if (!Array.isArray(steps)) throw new Error("Script must be a JSON array");
-        const r = executeMacroSteps(d, steps);
-        if (r.error) { st.className = "v18-status err"; st.textContent = r.error; }
-        else { st.className = "v18-status ok"; st.textContent = `Executed ${r.applied} step(s) (Ctrl+Z to undo)`; }
+        const times = Math.max(1, Math.min(500, parseInt(macroModal!.querySelector<HTMLInputElement>("#macro-repeat")?.value || "1", 10) || 1));
+        let totalApplied = 0;
+        let lastErr: string | undefined;
+        for (let k = 0; k < times; k++) {
+          const r = executeMacroSteps(d, steps);
+          if (r.error) { lastErr = r.error; break; }
+          totalApplied += r.applied;
+        }
+        if (lastErr) { st.className = "v18-status err"; st.textContent = lastErr; }
+        else { st.className = "v18-status ok"; st.textContent = times > 1 ? `${t("Executed")} ${totalApplied} (${times}×) (Ctrl+Z)` : `${t("Executed")} ${totalApplied} (Ctrl+Z)`; }
       } catch (e) {
         st.className = "v18-status err";
         st.textContent = String(e instanceof Error ? e.message : e);
@@ -1369,4 +1377,28 @@ export function closeV180Modals() {
   for (const m of [toolboxModal, snapModal, diagModal, macroModal, schemaModal]) {
     m?.classList.add("hidden");
   }
+}
+
+
+export function toggleMacroRecordingQuick(): boolean {
+  macroRecording = !macroRecording;
+  if (macroRecording) recordedSteps = [];
+  if (macroModal) {
+    const recBtn = macroModal.querySelector<HTMLButtonElement>("#macro-rec-btn");
+    if (recBtn) {
+      recBtn.textContent = macroRecording ? t("■ Stop Recording") : t("● Start Recording");
+      recBtn.classList.toggle("danger-soft", macroRecording);
+    }
+  }
+  return macroRecording;
+}
+
+export function playLastMacroQuick(): { ok: boolean; message: string } {
+  const d = ctx?.activeDoc();
+  if (!d) return { ok: false, message: t("No active document") };
+  const steps = recordedSteps.length ? recordedSteps : (savedMacros[savedMacros.length - 1]?.steps ?? []);
+  if (!steps.length) return { ok: false, message: t("No saved macros yet") };
+  const r = executeMacroSteps(d, steps);
+  if (r.error) return { ok: false, message: r.error };
+  return { ok: true, message: `${t("Executed")} ${r.applied}` };
 }

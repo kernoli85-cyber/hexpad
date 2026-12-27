@@ -1,77 +1,83 @@
 {
-    "$schema":  "https://schema.tauri.app/config/2",
-    "productName":  "HexPad",
-    "version":  "2.3.0",
-    "identifier":  "com.hexpad.editor",
-    "build":  {
-                  "beforeDevCommand":  "npm run dev",
-                  "devUrl":  "http://localhost:1420",
-                  "beforeBuildCommand":  "npm run build",
-                  "frontendDist":  "../dist"
-              },
-    "app":  {
-                "windows":  [
-                                {
-                                    "title":  "HexPad",
-                                    "width":  1100,
-                                    "height":  720,
-                                    "minWidth":  640,
-                                    "minHeight":  400,
-                                    "transparent":  false,
-                                    "decorations":  false
-                                }
-                            ],
-                "security":  {
-                                 "csp":  "default-src \u0027self\u0027; script-src \u0027self\u0027 \u0027unsafe-eval\u0027 blob:; style-src \u0027self\u0027 \u0027unsafe-inline\u0027; img-src \u0027self\u0027 asset: http://asset.localhost data: blob: https: http:; font-src \u0027self\u0027 data:; connect-src ipc: http://ipc.localhost"
-                             }
-            },
-    "bundle":  {
-                   "active":  true,
-                   "targets":  [
-                                   "nsis"
-                               ],
-                   "icon":  [
-                                "icons/32x32.png",
-                                "icons/128x128.png",
-                                "icons/128x128@2x.png",
-                                "icons/icon.icns",
-                                "icons/icon.ico"
-                            ],
-                   "windows":  {
-                                   "nsis":  {
-                                                "installMode":  "both",
-                                                "languages":  [
-                                                                  "German",
-                                                                  "English",
-                                                                  "French",
-                                                                  "Spanish",
-                                                                  "Italian",
-                                                                  "Polish",
-                                                                  "Dutch"
-                                                              ],
-                                                "displayLanguageSelector":  true,
-                                                "installerHooks":  "./nsis/hooks.nsh",
-                                                "template":  "./nsis/installer.nsi"
-                                            }
-                               },
-                   "fileAssociations":  [
-                                            {
-                                                "ext":  [
-                                                            "txt"
-                                                        ],
-                                                "name":  "HexPad Text Document",
-                                                "description":  "Text document (HexPad)",
-                                                "role":  "Editor"
-                                            },
-                                            {
-                                                "ext":  [
-                                                            "md",
-                                                            "markdown"
-                                                        ],
-                                                "name":  "HexPad Markdown Document",
-                                                "description":  "Markdown document (HexPad)",
-                                                "role":  "Editor"
-                                            }
-                                        ]
-               }
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "HexPad",
+  "version": "2.4.0",
+  "identifier": "com.hexpad.editor",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "HexPad",
+        "width": 1100,
+        "height": 720,
+        "minWidth": 640,
+        "minHeight": 400,
+        "transparent": false,
+        "decorations": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self' 'unsafe-eval' blob:; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' asset: http://asset.localhost data: blob: https: http:; font-src 'self' data:; connect-src ipc: http://ipc.localhost blob:"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "nsis"
+    ],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "windows": {
+      "nsis": {
+        "installMode": "both",
+        "languages": [
+          "German",
+          "English",
+          "French",
+          "Spanish",
+          "Italian",
+          "Polish",
+          "Dutch",
+          "Russian",
+          "SimpChinese",
+          "Japanese",
+          "Portuguese",
+          "Korean",
+          "Turkish"
+        ],
+        "displayLanguageSelector": true,
+        "installerHooks": "./nsis/hooks.nsh",
+        "template": "./nsis/installer.nsi"
+      }
+    },
+    "fileAssociations": [
+      {
+        "ext": [
+          "txt"
+        ],
+        "name": "HexPad Text Document",
+        "description": "Text document (HexPad)",
+        "role": "Editor"
+      },
+      {
+        "ext": [
+          "md",
+          "markdown"
+        ],
+        "name": "HexPad Markdown Document",
+        "description": "Markdown document (HexPad)",
+        "role": "Editor"
+      }
+    ]
+  }
 }

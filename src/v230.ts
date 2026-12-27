@@ -1,3 +1,5 @@
+import { t, currentLang } from "./i18n";
+import { pluginT } from "./plugin-i18n";
 // HexPad v2.3.0 — Modular Plugin Manager & Dynamic Plugin Runtime
 // Core starts with 0 hardcoded plugins; installed plugins load dynamically from plugins/<id>/
 
@@ -266,6 +268,8 @@ async function loadSinglePlugin(info: InstalledPluginInfo): Promise<void> {
   const hostCtx = getV220Ctx();
   const scopedApi = {
     apiVersion: "1.2.0",
+    getLang: () => currentLang(),
+    t: (key: string, fallback?: string) => pluginT(key, fallback),
     pluginId: info.id,
     esc: escHtml,
     humanBytes,
@@ -299,6 +303,14 @@ async function loadSinglePlugin(info: InstalledPluginInfo): Promise<void> {
         throw new Error("Native plugin helpers require the desktop HexPad app");
       }
       return await invoke("plugin_invoke_helper", { pluginId: info.id, action, payload });
+    },
+    readPluginAsset: async (filename: string): Promise<string> => {
+      if (isTauri()) {
+        return await invoke<string>("plugin_read_asset", { pluginId: info.id, filename });
+      }
+      const resp = await fetch(`/official-plugins/${info.id}/${filename}`);
+      if (!resp.ok) throw new Error(`Asset not found: ${filename}`);
+      return await resp.text();
     },
     pickFile: async (title: string, filters: [string, string[]][], save = false, defaultName?: string) => {
       if (!isTauri()) return null;
@@ -369,20 +381,20 @@ async function renderPluginManager() {
     <div class="modal v230-pm-modal" role="dialog" aria-label="HexPad Plugin Manager">
       <div class="modal-head">
         <div>
-          <h3 style="margin:0">Plugins & Extensions</h3>
-          <div class="v220-muted" style="font-size:11.5px;margin-top:2px">Modular Plugin Ecosystem · API v1.2.0 · Lean Core (${installed.length} installed)</div>
+          <h3 style="margin:0">${t("Plugins & Extensions")}</h3>
+          <div class="v220-muted" style="font-size:11.5px;margin-top:2px">${t("Modular Plugin Ecosystem")} · API v1.2.0 · ${t("Lean Core")} (${installed.length} ${t("Installed").toLowerCase()})</div>
         </div>
         <div class="v220-row">
-          <button type="button" class="v220-btn" id="pm-import-file">Install from file (.hexpad-plugin)…</button>
+          <button type="button" class="v220-btn" id="pm-import-file">${t("Install from file (.hexpad-plugin)…")}</button>
           <button type="button" class="v220-btn" id="pm-close">✕</button>
         </div>
       </div>
       <div class="v230-pm-toolbar">
         <div class="v230-pm-tabs">
-          <button type="button" class="v230-pm-tab ${pmActiveTab === "installed" ? "active" : ""}" data-pm-tab="installed">Installed (${installed.length})</button>
-          <button type="button" class="v230-pm-tab ${pmActiveTab === "catalog" ? "active" : ""}" data-pm-tab="catalog">Catalog / Install (${catalog.length})</button>
+          <button type="button" class="v230-pm-tab ${pmActiveTab === "installed" ? "active" : ""}" data-pm-tab="installed">${t("Installed")} (${installed.length})</button>
+          <button type="button" class="v230-pm-tab ${pmActiveTab === "catalog" ? "active" : ""}" data-pm-tab="catalog">${t("Catalog / Install")} (${catalog.length})</button>
         </div>
-        <input id="pm-search" class="v220-inp" style="max-width:240px" placeholder="Search plugins…" value="${escHtml(pmSearch)}" />
+        <input id="pm-search" class="v220-inp" style="max-width:240px" placeholder="${t("Search plugins…")}" value="${escHtml(pmSearch)}" />
       </div>
       <div class="v230-pm-body">
         ${pmActiveTab === "installed" ? renderInstalledList(filtInstalled) : renderCatalogList(filtCatalog)}
@@ -510,9 +522,9 @@ function renderInstalledList(items: InstalledPluginInfo[]): string {
     return `
       <div class="v230-pm-empty">
         <div style="font-size:28px;margin-bottom:6px">🧩</div>
-        <strong>No plugins installed yet — HexPad is running in Lean Core mode.</strong>
-        <p class="v220-muted" style="margin:6px 0 12px">Install only the plugins you actually need from the Catalog or import a <code>.hexpad-plugin</code> file.</p>
-        <button type="button" class="v220-btn v220-btn-primary" id="pm-go-catalog">Browse Official Catalog</button>
+        <strong>${t("No plugins installed yet — HexPad is running in Lean Core mode.")}</strong>
+        <p class="v220-muted" style="margin:6px 0 12px">${t("Install only the plugins you actually need from the Catalog or import a .hexpad-plugin file.")}</p>
+        <button type="button" class="v220-btn v220-btn-primary" id="pm-go-catalog">${t("Browse Official Catalog")}</button>
       </div>
     `;
   }
@@ -521,16 +533,16 @@ function renderInstalledList(items: InstalledPluginInfo[]): string {
       <div class="v230-pm-card-head">
         <div class="v230-pm-title"><span>${p.icon || "🧩"}</span> <strong>${escHtml(p.name)}</strong> <span class="v220-muted">v${escHtml(p.version)}</span></div>
         <div class="v230-pm-badges">
-          <span class="v230-badge ${p.enabled ? "ok" : "muted"}">${p.enabled ? "Active" : "Disabled"}</span>
-          <span class="v230-badge">${p.mode === "tab" ? "Native Tab" : "Docked Panel"}</span>
+          <span class="v230-badge ${p.enabled ? "ok" : "muted"}">${p.enabled ? t("Active") : t("Disabled")}</span>
+          <span class="v230-badge">${p.mode === "tab" ? t("Native Tab") : t("Docked Panel")}</span>
           <span class="v230-badge">${p.kind === "native" ? "Native" : "JS"} · ${humanBytes(p.size_bytes)}</span>
         </div>
       </div>
       <div class="v230-pm-desc">${escHtml(p.description)}</div>
       <div class="v230-pm-actions">
-        ${p.enabled ? `<button type="button" class="v220-btn v220-btn-primary" data-pm-open="${escHtml(p.id)}">Open</button>` : ""}
-        <button type="button" class="v220-btn" data-pm-toggle="${escHtml(p.id)}" data-pm-next="${p.enabled ? "0" : "1"}">${p.enabled ? "Disable" : "Enable"}</button>
-        <button type="button" class="v220-btn v230-btn-danger" data-pm-uninstall="${escHtml(p.id)}">Uninstall</button>
+        ${p.enabled ? `<button type="button" class="v220-btn v220-btn-primary" data-pm-open="${escHtml(p.id)}">${t("Open")}</button>` : ""}
+        <button type="button" class="v220-btn" data-pm-toggle="${escHtml(p.id)}" data-pm-next="${p.enabled ? "0" : "1"}">${p.enabled ? t("Disable") : t("Enable")}</button>
+        <button type="button" class="v220-btn v230-btn-danger" data-pm-uninstall="${escHtml(p.id)}">${t("Uninstall")}</button>
       </div>
     </div>
   `).join("")}</div>`;
@@ -538,24 +550,24 @@ function renderInstalledList(items: InstalledPluginInfo[]): string {
 
 function renderCatalogList(items: CatalogPluginEntry[]): string {
   if (!items.length) {
-    return `<div class="v230-pm-empty"><strong>Catalog not found alongside HexPad.</strong><p class="v220-muted">Use "Install from file (.hexpad-plugin)…" to install any plugin package.</p></div>`;
+    return `<div class="v230-pm-empty"><strong>${t("Catalog not found alongside HexPad.")}</strong><p class="v220-muted">Use "Install from file (.hexpad-plugin)…" to install any plugin package.</p></div>`;
   }
   return `<div class="v230-pm-grid">${items.map(p => `
     <div class="v230-pm-card" data-catalog-id="${escHtml(p.id)}">
       <div class="v230-pm-card-head">
         <div class="v230-pm-title"><span>${p.icon || "🧩"}</span> <strong>${escHtml(p.name)}</strong> <span class="v220-muted">v${escHtml(p.version)}</span></div>
         <div class="v230-pm-badges">
-          <span class="v230-badge ${p.installed ? (p.enabled ? "ok" : "muted") : "avail"}">${p.installed ? (p.enabled ? "Installed" : "Disabled") : "Available"}</span>
-          <span class="v230-badge">${p.mode === "tab" ? "Native Tab" : "Docked Panel"}</span>
+          <span class="v230-badge ${p.installed ? (p.enabled ? "ok" : "muted") : "avail"}">${p.installed ? (p.enabled ? t("Installed") : t("Disabled")) : t("Available")}</span>
+          <span class="v230-badge">${p.mode === "tab" ? t("Native Tab") : t("Docked Panel")}</span>
           <span class="v230-badge">${p.kind === "native" ? "Native" : "JS"} · ~${p.size_kb >= 1024 ? (p.size_kb / 1024).toFixed(1) + " MB" : p.size_kb + " KB"}</span>
         </div>
       </div>
       <div class="v230-pm-desc">${escHtml(p.description)}</div>
       <div class="v230-pm-actions">
         ${p.installed
-          ? `<button type="button" class="v220-btn" data-pm-open="${escHtml(p.id)}">Open</button>
-             <button type="button" class="v220-btn v230-btn-danger" data-pm-uninstall="${escHtml(p.id)}">Uninstall</button>`
-          : `<button type="button" class="v220-btn v220-btn-primary" data-pm-install="${escHtml(p.id)}">Install</button>`
+          ? `<button type="button" class="v220-btn" data-pm-open="${escHtml(p.id)}">${t("Open")}</button>
+             <button type="button" class="v220-btn v230-btn-danger" data-pm-uninstall="${escHtml(p.id)}">${t("Uninstall")}</button>`
+          : `<button type="button" class="v220-btn v220-btn-primary" data-pm-install="${escHtml(p.id)}">${t("Install")}</button>`
         }
       </div>
     </div>

@@ -788,6 +788,8 @@ Section /o "PDF Studio (.pdf)" SecPdf
   SetOutPath "$INSTDIR\plugins\pdf-studio"
   File "..\..\..\..\..\official-plugins\pdf-studio\manifest.json"
   File "..\..\..\..\..\official-plugins\pdf-studio\plugin.js"
+  File "..\..\..\..\..\official-plugins\pdf-studio\pdf.min.mjs"
+  File "..\..\..\..\..\official-plugins\pdf-studio\pdf.worker.min.mjs"
   File "..\..\..\..\..\official-plugins\pdf-studio\hexpad-plugin-pdf.exe"
   SetOutPath "$INSTDIR"
 SectionEnd

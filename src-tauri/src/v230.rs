@@ -485,6 +485,22 @@ pub fn plugin_read_entry(plugin_id: String) -> Result<String, String> {
 }
 
 #[tauri::command]
+pub fn plugin_read_asset(plugin_id: String, filename: String) -> Result<String, String> {
+    if !is_safe_filename(&filename) {
+        return Err(format!("Unsafe asset filename: {filename}"));
+    }
+    let app = crate::app_dir();
+    let dir = find_installed_dir(&app, &plugin_id)?;
+    let target = dir.join(&filename);
+    let canon_dir = fs::canonicalize(&dir).map_err(|e| format!("Canonicalize dir failed: {e}"))?;
+    let canon_file = fs::canonicalize(&target).map_err(|e| format!("Asset '{filename}' not found: {e}"))?;
+    if !canon_file.starts_with(&canon_dir) {
+        return Err("Blocked asset read outside plugin directory".to_string());
+    }
+    fs::read_to_string(&canon_file).map_err(|e| format!("Failed reading asset '{filename}': {e}"))
+}
+
+#[tauri::command]
 pub fn plugin_list_catalog() -> Result<Vec<CatalogPluginEntry>, String> {
     let app = crate::app_dir();
     let bdir = bundled_plugins_dir();
@@ -627,7 +643,25 @@ pub fn plugin_invoke_helper(
             .map_err(|e| format!("Failed writing to helper stdin: {e}"))?;
     }
 
-    let timeout_secs = if action == "download_models" { 180 } else { 45 };
+    // Drain stdout & stderr concurrently so large JSON responses (PDF/Office) never deadlock the Windows pipe buffer
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let out_thread = std::thread::spawn(move || {
+        let mut s = String::new();
+        if let Some(mut out) = stdout_pipe {
+            let _ = out.read_to_string(&mut s);
+        }
+        s
+    });
+    let err_thread = std::thread::spawn(move || {
+        let mut s = String::new();
+        if let Some(mut err) = stderr_pipe {
+            let _ = err.read_to_string(&mut s);
+        }
+        s
+    });
+
+    let timeout_secs = if action == "download_models" { 180 } else { 60 };
     let deadline = Instant::now() + Duration::from_secs(timeout_secs);
     loop {
         match child.try_wait() {
@@ -646,14 +680,8 @@ pub fn plugin_invoke_helper(
         }
     }
 
-    let mut out_str = String::new();
-    if let Some(mut stdout) = child.stdout.take() {
-        let _ = stdout.read_to_string(&mut out_str);
-    }
-    let mut err_str = String::new();
-    if let Some(mut stderr) = child.stderr.take() {
-        let _ = stderr.read_to_string(&mut err_str);
-    }
+    let out_str = out_thread.join().unwrap_or_default();
+    let err_str = err_thread.join().unwrap_or_default();
 
     let parsed: serde_json::Value = serde_json::from_str(out_str.trim()).map_err(|e| {
         format!(

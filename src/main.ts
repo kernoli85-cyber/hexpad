@@ -39,7 +39,7 @@ import {
 } from "./v14";
 import {
   ACCENT_SWATCHES, applyThemeEngine, appendMarkdownFootnote, appendMarkdownTask,
-  enhanceRichMarkdownDom, exportActiveThemeJson, getCustomTheme, isThemeDark,
+  enhanceRichMarkdownDom, getCustomTheme, isThemeDark,
   parseAndValidateThemeJson, preparePdfPrintContainer, renderMarkdownV15, toggleMarkdownTaskAt,
 } from "./v15";
 import {
@@ -53,7 +53,7 @@ import {
   tryHandlePluginFile, notifyDockActiveDocChanged, getPluginContextMenuItems,
 } from "./v220";
 import {
-  initV230, openPluginManager, getActivePluginMenuEntries, setOnPluginsChanged,
+  initV230, openPluginManager, getActivePluginMenuEntries, setOnPluginsChanged, v230PaletteItems,
 } from "./v230";
 import {
   initV180,
@@ -61,7 +61,14 @@ import {
   openDiagnosticsModal, openMacroModal, openJsonSchemaModal,
   getSavedMacros, setSavedMacros,
   refreshSettingsLongevity, wireSettingsLongevityButtons, closeV180Modals,
+  toggleMacroRecordingQuick, playLastMacroQuick,
 } from "./v180";
+import {
+  runLineTool, splitDiffField,
+  isSplitSyncScroll, setSplitSyncScroll,
+  isSplitLiveDiff, setSplitLiveDiff,
+  syncSplitEditors, type LineToolOp,
+} from "./v240";
 
 /* CodeMirror — common langs eager, rest lazy */
 import { EditorState, Compartment, Prec } from "@codemirror/state";
@@ -542,7 +549,7 @@ function makeEditor(doc: Doc, parent: HTMLElement, initial: string) {
       syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
       bracketMatching(),
       rectangularSelection(),
-      crosshairCursor(),
+      crosshairCursor(), splitDiffField,
       highlightActiveLine(),
       highlightSelectionMatches(),
       keymap.of([
@@ -561,7 +568,7 @@ function makeEditor(doc: Doc, parent: HTMLElement, initial: string) {
       doc.compLang.of(langFor(doc.name)),
       doc.compTheme.of(cmThemeExt()),
       EditorView.updateListener.of(u => {
-        if (u.docChanged) {
+        if (u.docChanged) { if (isSplitLiveDiff() && groups.length > 1) refreshSplitSync();
           remapStops(doc, u);
           if (
             !applyingSnippet && pendingStops && pendingStops.docId === doc.id &&
@@ -1116,7 +1123,66 @@ function renderLayout() {
     plus.title = `${t("New tab")} (${accelOf("file.new") ?? ""})`;
     plus.textContent = "+";
     plus.addEventListener("click", () => createDoc(undefined, { group: g }));
-    strip.append(tabs, plus);
+    const qbar = document.createElement("div");
+    qbar.className = "g-quick-actions";
+    const mkQBtn = (cls: string, title: string, svg: string, onClick: () => void, disabled = false, active = false) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "g-qbtn " + cls + (active ? " active" : "");
+      btn.title = title;
+      btn.setAttribute("aria-label", title);
+      btn.disabled = disabled;
+      btn.innerHTML = svg;
+      btn.addEventListener("click", (e) => { e.stopPropagation(); onClick(); });
+      return btn;
+    };
+    const svgNewGrp = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><line x1="8" y1="2.5" x2="8" y2="13.5"/><line x1="10.2" y1="8" x2="12.8" y2="8"/><line x1="11.5" y1="6.7" x2="11.5" y2="9.3"/></svg>';
+    const svgMoveGrp = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><line x1="8" y1="2.5" x2="8" y2="13.5"/><path d="M4 8h6m-2-2l2 2-2 2"/></svg>';
+    const svgSync = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M5 3v10M3 5l2-2 2 2M3 11l2 2 2-2M11 3v10M9 5l2-2 2 2M9 11l2 2 2-2"/></svg>';
+    const svgDiff = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="1.5" y="2.5" width="5.5" height="11" rx="1"/><rect x="9" y="2.5" width="5.5" height="11" rx="1"/><line x1="3" y1="6" x2="5.5" y2="6"/><line x1="10.5" y1="6" x2="13" y2="6"/><line x1="10.5" y1="10" x2="13" y2="10"/></svg>';
+    const svgMerge = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M4.5 8h7M7 5.5L4.5 8 7 10.5M9 5.5L11.5 8 9 10.5"/></svg>';
+    const svgCloseGrp = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M6 6l4 4m0-4l-4 4"/></svg>';
+
+    qbar.appendChild(mkQBtn("g-act-new-group", t("New Tab Group"), svgNewGrp, () => {
+      if (groups.length >= 3) return;
+      const ids = docsByGroup.get(g) ?? [];
+      const curId = activeInGroup.get(g);
+      if (ids.length >= 2 && curId != null) {
+        moveTabToGroup(curId, "new");
+      } else {
+        const ng = addGroup();
+        const d = createDoc(undefined, { group: ng });
+        focusedGroup = ng;
+        activate(d.id);
+        renderLayout(); renderTabs(); updateStatus(); updateToolbar(); saveSessionSoon();
+      }
+    }, groups.length >= 3));
+
+    if (groups.length > 1) {
+      qbar.appendChild(mkQBtn("g-act-move-next", t("Move Tab to Next Group"), svgMoveGrp, () => {
+        const curId = activeInGroup.get(g);
+        if (curId == null) return;
+        const nextIdx = (groups.indexOf(g) + 1) % groups.length;
+        moveTabToGroup(curId, nextIdx);
+      }));
+      if (g === groups[0]) {
+        qbar.appendChild(mkQBtn("g-act-sync-scroll", t("Split Sync-Scroll"), svgSync, () => {
+          setSplitSyncScroll(!isSplitSyncScroll());
+          renderLayout();
+          refreshSplitSync();
+          showV200Toast(isSplitSyncScroll() ? t("Sync-Scroll ON") : t("Sync-Scroll OFF"));
+        }, false, isSplitSyncScroll()));
+        qbar.appendChild(mkQBtn("g-act-live-diff", t("Split Live-Diff Highlight"), svgDiff, () => {
+          setSplitLiveDiff(!isSplitLiveDiff());
+          renderLayout();
+          refreshSplitSync();
+          showV200Toast(isSplitLiveDiff() ? t("Live-Diff ON") : t("Live-Diff OFF"));
+        }, false, isSplitLiveDiff()));
+        qbar.appendChild(mkQBtn("g-act-merge", t("Merge All Groups"), svgMerge, () => mergeAllGroups()));
+      }
+      qbar.appendChild(mkQBtn("g-act-close", t("Close this group"), svgCloseGrp, () => { void closeGroupInteractive(g); }));
+    }
+    strip.append(tabs, plus, qbar);
     strip.addEventListener("contextmenu", e => {
       if ((e.target as HTMLElement).closest(".tab")) return;
       e.preventDefault();
@@ -1225,6 +1291,10 @@ function moveTab(id: number, targetG: number, index?: number) {
     list.splice(clamp(idx, 0, list.length), 0, id);
   } else {
     list.splice(oldIdx, 1);
+    if (activeInGroup.get(cur) === id) {
+      if (list.length) activeInGroup.set(cur, list[Math.min(oldIdx, list.length - 1)]);
+      else activeInGroup.delete(cur);
+    }
     const tlist = docsByGroup.get(targetG)!;
     tlist.splice(index == null ? tlist.length : clamp(index, 0, tlist.length), 0, id);
   }
@@ -3101,6 +3171,69 @@ function toggleWrap() {
 
 /* ---------- document lifecycle ---------- */
 
+
+function nextUntitledName(): string {
+  const used = new Set<number>();
+  for (const d of docs) {
+    const m = /^Untitled-(\d+)$/.exec(d.name);
+    if (m) used.add(Number(m[1]));
+  }
+  let n = 1;
+  while (used.has(n)) n++;
+  return `Untitled-${n}`;
+}
+
+function refreshSplitSync() {
+  const leftDoc = groups.length >= 1 ? byId(activeInGroup.get(groups[0]) ?? -1) ?? null : null;
+  const rightDoc = groups.length >= 2 ? byId(activeInGroup.get(groups[1]) ?? -1) ?? null : null;
+  const allViews = docs.map(d => d.editor).filter(Boolean);
+  syncSplitEditors(leftDoc?.editor ?? null, rightDoc?.editor ?? null, allViews);
+}
+
+function mergeAllGroups() {
+  if (groups.length < 2) return;
+  const target = groups[0];
+  const tList = docsByGroup.get(target)!;
+  for (const g of groups.slice(1)) {
+    const ids = [...(docsByGroup.get(g) ?? [])];
+    for (const id of ids) {
+      if (!tList.includes(id)) tList.push(id);
+    }
+    removeGroup(g);
+  }
+  focusedGroup = target;
+  setSplitSyncScroll(false);
+  setSplitLiveDiff(false);
+  renderLayout(); renderTabs(); updateStatus(); updateToolbar(); saveSessionSoon();
+}
+
+function toggleSplitEditor() {
+  if (groups.length >= 2) {
+    mergeAllGroups();
+    return;
+  }
+  const curGroup = groups[0] ?? addGroup();
+  const curIds = docsByGroup.get(curGroup) ?? [];
+  const activeId = activeInGroup.get(curGroup);
+  if (curIds.length >= 2 && activeId != null) {
+    moveTabToGroup(activeId, "new");
+  } else {
+    const ng = addGroup();
+    const d = createDoc(undefined, { group: ng });
+    focusedGroup = ng;
+    activate(d.id);
+    renderLayout(); renderTabs(); updateStatus(); updateToolbar(); saveSessionSoon();
+  }
+}
+
+function runActiveLineTool(op: LineToolOp) {
+  const d = activeDoc();
+  if (!d) return;
+  const n = runLineTool(d.editor, op);
+  d.editor.focus();
+  if (n > 0) showV200Toast(t("Applied"));
+}
+
 function createDoc(p?: FilePayload, opts?: { id?: number; group?: number; scratchName?: string }): Doc {
   const id = opts?.id ?? nextId;
   nextId = Math.max(nextId, id + 1);
@@ -3109,7 +3242,7 @@ function createDoc(p?: FilePayload, opts?: { id?: number; group?: number; scratc
 
   const doc: Doc = {
     id,
-    name: p?.name ?? opts?.scratchName ?? `Untitled-${id}`,
+    name: p?.name ?? opts?.scratchName ?? nextUntitledName(),
     path: p?.path ?? null,
     encoding: p?.encoding ?? "utf-8",
     eol: p?.eol ?? "CRLF",
@@ -4861,7 +4994,7 @@ function buildToolbar() {
 
 const DEFAULT_ACCELS: Record<string, string> = {
   "file.new": "Ctrl+T", "file.open": "Ctrl+O", "file.save": "Ctrl+S", "file.saveAs": "Ctrl+Shift+S",
-  "file.reload": "F5", "file.print": "Ctrl+Alt+P",
+  "file.reload": "F5", "file.print": "Ctrl+Shift+Alt+P",
   "edit.undo": "Ctrl+Z", "edit.redo": "Ctrl+Y", "edit.cut": "Ctrl+X", "edit.copy": "Ctrl+C",
   "edit.paste": "Ctrl+V", "edit.selectAll": "Ctrl+A",
   "view.toggle": "Ctrl+Shift+V", "view.hex": "Ctrl+Shift+X",
@@ -4872,6 +5005,9 @@ const DEFAULT_ACCELS: Record<string, string> = {
   "tools.diff": "Ctrl+Shift+D", "tools.palette": "Ctrl+Shift+P",
   "tab.close": "Ctrl+W", "tab.cycle": "Ctrl+Tab",
   "view.sidebar": "Ctrl+B", "tools.switcher": "Ctrl+P",
+  "view.splitEditor": "Ctrl+\\", "view.minimap": "Ctrl+Shift+M",
+  "search.folder": "Ctrl+Shift+F", "search.folderReplace": "Ctrl+Shift+H",
+  "tools.macroRec": "Ctrl+Alt+R", "tools.macroPlay": "Ctrl+Alt+P",
 };
 /* global = we bind it at window level; editor-internal ones (undo/copy/…) are handled by CodeMirror */
 const NON_GLOBAL = new Set(["edit.undo", "edit.redo", "edit.cut", "edit.copy", "edit.paste", "edit.selectAll"]);
@@ -5076,7 +5212,7 @@ function buildPaletteItems(): PaletteItem[] {
   for (const p of settings.recentFiles.slice(0, 10)) {
     items.push({ label: `${t("Open recent")}: ${p.split(/[\\/]/).pop()}`, hint: p, run: () => void openPathsInto([p], focusedGroup) });
   }
-  items.push(...pluginPaletteItems(), ...v200PaletteItems());
+  items.push(...pluginPaletteItems(), ...v200PaletteItems(), ...v230PaletteItems());
   return items;
 }
 
@@ -5098,7 +5234,7 @@ function renderPaletteList() {
     }
     if (it.hint) b.title = it.hint;
     b.addEventListener("click", () => { closePalette(); it.run(); });
-    b.addEventListener("mouseenter", () => { paletteSel = i; renderPaletteList(); });
+    b.addEventListener("mouseenter", () => { paletteSel = i; list.querySelectorAll(".pal-item.sel").forEach(el => el.classList.remove("sel")); b.classList.add("sel"); });
     list.appendChild(b);
   });
   const sel = list.querySelector(".pal-item.sel") as HTMLElement | null;
@@ -5263,6 +5399,13 @@ function menus(): [string, MenuEntry[]][] {
         { label: t("Clear All Bookmarks"), action: () => { const d = activeDoc(); if (d) clearBookmarks(d.editor); } },
       ] },
       { sep: true },
+      { label: t("Line Tools"), children: [
+        { id: "edit.sortAsc", label: t("Sort Lines A–Z"), action: () => runActiveLineTool("sortAsc"), enabled: () => !!activeDoc() },
+        { id: "edit.sortDesc", label: t("Sort Lines Z–A"), action: () => runActiveLineTool("sortDesc"), enabled: () => !!activeDoc() },
+        { id: "edit.removeDuplicates", label: t("Remove Duplicate Lines"), action: () => runActiveLineTool("removeDuplicates"), enabled: () => !!activeDoc() },
+        { id: "edit.joinLines", label: t("Join Lines"), action: () => runActiveLineTool("joinLines"), enabled: () => !!activeDoc() },
+        { id: "edit.trimTrailing", label: t("Trim Trailing Whitespace"), action: () => runActiveLineTool("trimTrailing"), enabled: () => !!activeDoc() },
+      ] },
       { label: t("Format JSON"), action: formatJson, enabled: () => activeDoc()?.format === "json" },
     ]],
     [t("View"), [
@@ -5281,7 +5424,12 @@ function menus(): [string, MenuEntry[]][] {
         enabled: () => !!activeDoc()?.showHex,
       },
       { sep: true },
+      { id: "view.splitEditor", label: t("Split Editor (Side-by-Side)"), accel: accelOf("view.splitEditor") ?? undefined, checked: () => groups.length > 1, action: toggleSplitEditor },
       { label: t("Groups"), children: [
+        { id: "view.splitSyncScroll", label: t("Split Sync-Scroll"), checked: () => isSplitSyncScroll(), enabled: () => groups.length > 1, action: () => { setSplitSyncScroll(!isSplitSyncScroll()); renderLayout(); } },
+        { id: "view.splitLiveDiff", label: t("Split Live-Diff Highlight"), checked: () => isSplitLiveDiff(), enabled: () => groups.length > 1, action: () => { setSplitLiveDiff(!isSplitLiveDiff()); renderLayout(); } },
+        { id: "view.mergeGroups", label: t("Merge All Groups"), enabled: () => groups.length > 1, action: mergeAllGroups },
+        { sep: true },
         { id: "view.moveTabNext", label: t("Move Tab to Next Group"), accel: accelOf("view.moveTabNext") ?? undefined, action: moveTabToOtherGroup, enabled: () => !!activeDoc() },
         { id: "view.moveTabPrev", label: t("Move Tab to Previous Group"), accel: accelOf("view.moveTabPrev") ?? undefined, action: moveTabToPreviousGroup, enabled: () => !!activeDoc() },
         { sep: true },
@@ -5296,7 +5444,7 @@ function menus(): [string, MenuEntry[]][] {
       ] },
       { sep: true },
       { label: t("Word Wrap"), checked: () => !!activeDoc()?.wordWrap, action: toggleWrap, enabled: () => !!activeDoc() },
-      { label: t("Minimap"), checked: () => settings.minimap, action: () => { settings.minimap = !settings.minimap; applySettingsLive(); persistSettings(); } },
+      { id: "view.minimap", label: t("Minimap"), accel: accelOf("view.minimap") ?? undefined, checked: () => settings.minimap, action: () => { settings.minimap = !settings.minimap; applySettingsLive(); persistSettings(); } },
       { label: t("Sticky Scroll"), checked: () => settings.stickyScroll, action: () => { settings.stickyScroll = !settings.stickyScroll; applySettingsLive(); persistSettings(); } },
       { label: t("Git Gutter"), checked: () => settings.gitGutter, action: () => { settings.gitGutter = !settings.gitGutter; applySettingsLive(); persistSettings(); if (settings.gitGutter) void gitGutterRefresh(); } },
       { label: t("Next Git Change"), accel: "Alt+F5", action: () => { const d = activeDoc(); if (d) jumpToGitHunk(d.editor, 1); }, enabled: () => settings.gitGutter },
@@ -5325,6 +5473,8 @@ function menus(): [string, MenuEntry[]][] {
           : [{ label: t("No plugins installed — Open Plugin Manager…"), action: () => void openPluginManager("catalog") }];
       })() },
       { id: "tools.macros", label: t("Macro Recorder…"), action: openMacroModal },
+      { id: "tools.macroRec", label: t("Start / Stop Macro Recording"), accel: accelOf("tools.macroRec") ?? undefined, action: () => { const on = toggleMacroRecordingQuick(); showV200Toast(on ? t("Macro recording started") : t("Macro recording stopped")); } },
+      { id: "tools.macroPlay", label: t("Play Last Macro"), accel: accelOf("tools.macroPlay") ?? undefined, action: () => { const r = playLastMacroQuick(); showV200Toast(r.message); } },
       { id: "tools.jsonSchema", label: t("Validate JSON Schema…"), action: openJsonSchemaModal, enabled: () => !!activeDoc() },
       { sep: true },
       { id: "tools.tail", label: t("Live Log Tail"), action: () => { void toggleLiveLogTailForActive(); } },
@@ -5334,10 +5484,21 @@ function menus(): [string, MenuEntry[]][] {
       { id: "search.find", label: t("Find…"), accel: accelOf("search.find") ?? undefined, action: () => openFind(false) },
       { id: "search.replace", label: t("Replace…"), accel: accelOf("search.replace") ?? undefined, action: () => openFind(true) },
       { label: t("Search All Tabs"), action: () => { openFind(false); setFindScope("tabs"); } },
-      { label: t("Search in Folder…"), action: async () => {
+      { id: "search.folder", label: t("Search in Folder…"), accel: accelOf("search.folder") ?? undefined, action: async () => {
         openFind(false);
+        const root = sidebarRoot();
+        if (root) { setSearchFolder(root); return; }
         try {
-          const p = await invoke<string | null>("pick_folder", { start: sidebarRoot() });
+          const p = await invoke<string | null>("pick_folder", { start: null });
+          if (p) setSearchFolder(p);
+        } catch { /* cancelled */ }
+      } },
+      { id: "search.folderReplace", label: t("Replace in Folder…"), accel: accelOf("search.folderReplace") ?? undefined, action: async () => {
+        openFind(true);
+        const root = sidebarRoot();
+        if (root) { setSearchFolder(root); return; }
+        try {
+          const p = await invoke<string | null>("pick_folder", { start: null });
           if (p) setSearchFolder(p);
         } catch { /* cancelled */ }
       } },
@@ -5663,20 +5824,6 @@ $("#sc-filter").addEventListener("input", refreshShortcutsList);
   applyThemeEngine(previewTheme, draftAccentColor, draftCustomThemeJson);
   reconfigureEditorThemes();
   updateThemeQuickButton();
-});
- $("#set-theme-export").addEventListener("click", async () => {
-  const previewTheme = ($("#set-theme") as HTMLSelectElement).value;
-  const json = exportActiveThemeJson(previewTheme, draftAccentColor, draftCustomThemeJson);
-  const btn = $("#set-theme-export");
-  btn.dataset.lastExport = json;
-  try {
-    await invoke("export_text_file", {
-      req: { suggestedName: "hexpad-theme.json", text: json, encoding: "utf-8", eol: "LF" },
-    });
-    setThemeStatus(t("Export Theme…") + " ✓", "ok");
-  } catch (e) {
-    setThemeStatus(String(e), "err");
-  }
 });
  $("#set-theme-import").addEventListener("click", async () => {
   try {

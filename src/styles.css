@@ -2875,3 +2875,56 @@ button svg, button svg *,
   border: 1px dashed var(--border);
   border-radius: 10px;
 }
+
+
+/* v2.4.0 Tab-Group Pictogram Quick Buttons */
+.g-quick-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-bottom: 4px;
+  margin-left: 2px;
+  padding-left: 4px;
+  border-left: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.g-qbtn {
+  width: 26px;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 5px;
+  color: var(--muted);
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  padding: 0;
+}
+.g-qbtn:hover:not(:disabled) {
+  color: var(--fg);
+  background: color-mix(in srgb, var(--muted) 22%, transparent);
+}
+.g-qbtn.active {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+.g-qbtn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.g-qbtn svg {
+  width: 14px;
+  height: 14px;
+  pointer-events: none;
+}
+
+/* v2.4.0 Split Live-Diff Highlight */
+.cm-split-diff-changed {
+  background: color-mix(in srgb, #f59e0b 16%, transparent);
+  box-shadow: inset 3px 0 0 #f59e0b;
+}
+.cm-split-diff-added {
+  background: color-mix(in srgb, #22c55e 16%, transparent);
+  box-shadow: inset 3px 0 0 #22c55e;
+}
