@@ -3168,3 +3168,217 @@ button svg, button svg *,
 .saveas-actions button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 .plugin-qbtn.dock-active { background: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--accent); box-shadow: inset 0 -2px 0 var(--accent); }
 
+/* ==========================================================================
+   HexPad v2.6.4 — Live-Log-Tail Highlight, Tab-Bar Plugin Row & Multi-Panel Dock
+   ========================================================================== */
+
+#q-tail.tail-active {
+  background: color-mix(in srgb, #10b981 22%, var(--chrome));
+  color: #10b981;
+  border-color: color-mix(in srgb, #10b981 55%, var(--border));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, #10b981 45%, transparent);
+  position: relative;
+}
+#q-tail.tail-active::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #10b981;
+  box-shadow: 0 0 6px #10b981;
+}
+
+.g-plugin-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: 6px;
+  padding-left: 8px;
+  margin-bottom: 4px;
+  border-left: 1px solid var(--border);
+  flex-shrink: 0;
+  max-width: 48%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.g-plugin-bar::-webkit-scrollbar { display: none; }
+.g-plugin-bar.hidden { display: none; }
+.g-plugin-bar .plugin-qbtn {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.12s, color 0.12s, border-color 0.12s;
+}
+.g-plugin-bar .plugin-qbtn:hover {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--text);
+}
+.g-plugin-bar .plugin-qbtn.dock-active {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+.g-plugin-bar .plugin-qbtn.dock-minimized {
+  opacity: 0.72;
+  box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+.plugin-dock {
+  background: color-mix(in srgb, var(--chrome) 88%, var(--bg));
+  display: flex;
+  overflow: hidden;
+  position: relative;
+}
+.v220-panels-rows {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  padding: 4px;
+  gap: 0;
+  box-sizing: border-box;
+}
+.v220-panels-cols {
+  display: flex;
+  flex-direction: row;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  padding: 4px;
+  gap: 0;
+  box-sizing: border-box;
+}
+.v220-panel-card {
+  display: flex;
+  flex-direction: column;
+  min-height: 30px;
+  min-width: 120px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14);
+  transition: border-color 0.12s, box-shadow 0.12s, opacity 0.12s;
+}
+.v220-panel-card.dragging {
+  opacity: 0.45;
+  border-style: dashed;
+  border-color: var(--accent);
+}
+.v220-panel-card.minimized {
+  flex: 0 0 auto !important;
+  min-height: 30px;
+}
+.v220-panels-cols .v220-panel-card.minimized {
+  min-width: 148px;
+  max-width: 210px;
+  align-self: flex-start;
+}
+.v220-panel-hdr {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 6px 0 8px;
+  background: color-mix(in srgb, var(--chrome) 92%, var(--accent) 8%);
+  border-bottom: 1px solid var(--border);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  user-select: none;
+  cursor: grab;
+  flex-shrink: 0;
+}
+.v220-panel-card.minimized .v220-panel-hdr { border-bottom: none; }
+.v220-panel-hdr:active { cursor: grabbing; }
+.v220-panel-grip {
+  color: var(--muted);
+  font-size: 11px;
+  letter-spacing: -1px;
+  opacity: 0.7;
+  flex-shrink: 0;
+}
+.v220-panel-hdr:hover .v220-panel-grip { opacity: 1; color: var(--accent); }
+.v220-panel-icon { font-size: 13px; line-height: 1; flex-shrink: 0; }
+.v220-panel-title { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.v220-panel-acts { display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0; }
+.v220-panel-act {
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  line-height: 1;
+  padding: 0;
+}
+.v220-panel-act:hover { background: color-mix(in srgb, var(--text) 12%, transparent); color: var(--text); }
+.v220-panel-close:hover { background: color-mix(in srgb, #ef4444 22%, transparent); color: #ef4444; }
+.v220-panel-body {
+  flex: 1 1 0;
+  min-height: 0;
+  min-width: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+}
+.v220-panel-splitter { flex: 0 0 6px; position: relative; z-index: 3; }
+.v220-panel-splitter-h { cursor: row-resize; }
+.v220-panel-splitter-v { cursor: col-resize; }
+.v220-panel-splitter::after {
+  content: "";
+  position: absolute;
+  border-radius: 2px;
+  background: transparent;
+  transition: background 0.12s;
+}
+.v220-panel-splitter-h::after { left: 16%; right: 16%; top: 2px; height: 2px; }
+.v220-panel-splitter-v::after { top: 16%; bottom: 16%; left: 2px; width: 2px; }
+.v220-panel-splitter:hover::after { background: var(--accent); }
+.plugin-dock.v220-drop-empty {
+  border: 2px dashed color-mix(in srgb, var(--accent) 65%, var(--border));
+  background: color-mix(in srgb, var(--accent) 8%, var(--chrome));
+}
+.plugin-dock.v220-drop-active {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  background: color-mix(in srgb, var(--accent) 16%, var(--chrome));
+}
+.v220-drop-placeholder {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 12px;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+  pointer-events: none;
+}
+.v220-panels-rows .v220-panel-card.drop-before { box-shadow: 0 -3px 0 0 var(--accent); }
+.v220-panels-rows .v220-panel-card.drop-after { box-shadow: 0 3px 0 0 var(--accent); }
+.v220-panels-cols .v220-panel-card.drop-before { box-shadow: -3px 0 0 0 var(--accent); }
+.v220-panels-cols .v220-panel-card.drop-after { box-shadow: 3px 0 0 0 var(--accent); }

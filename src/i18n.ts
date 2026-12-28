@@ -5,6 +5,15 @@ const SUPPORTED_LANGS: readonly Lang[] = ["en", "de", "fr", "es", "it", "pl", "n
 let current: Lang = "en";
 
 const DE: Record<string, string> = {
+  "Drop panel here (Side / Rows)": "Panel hier ablegen (Seite / Zeilen)",
+  "Drop panel here (Bottom / Columns)": "Panel hier ablegen (Unten / Spalten)",
+  "Move to bottom dock": "In unteres Dock verschieben",
+  "Move to side dock": "In Seiten-Dock verschieben",
+  "Drag to resize panels": "Ziehen, um Panels anzupassen",
+  "Drag panel titlebar to reorder or move between Side and Bottom dock": "Titelleiste ziehen zum Umordnen oder Verschieben zwischen Seiten- und unterem Dock",
+  "Expand panel": "Panel aufklappen",
+  "Minimize panel": "Panel minimieren",
+  "Close panel": "Panel schließen",
   "Writing Direction": "Schreibrichtung",
   "Left-to-Right (LTR)": "Von links nach rechts (LTR)",
   "Right-to-Left (RTL)": "Von rechts nach links (RTL)",
@@ -557,6 +566,15 @@ const DE: Record<string, string> = {
 };
 
 const FR: Record<string, string> = {
+  "Drop panel here (Side / Rows)": "Déposer le panneau ici (Côté / Lignes)",
+  "Drop panel here (Bottom / Columns)": "Déposer le panneau ici (Bas / Colonnes)",
+  "Move to bottom dock": "Déplacer vers le dock inférieur",
+  "Move to side dock": "Déplacer vers le dock latéral",
+  "Drag to resize panels": "Glisser pour redimensionner les panneaux",
+  "Drag panel titlebar to reorder or move between Side and Bottom dock": "Glisser la barre de titre pour réorganiser ou déplacer entre les docks",
+  "Expand panel": "Développer le panneau",
+  "Minimize panel": "Réduire le panneau",
+  "Close panel": "Fermer le panneau",
   "Writing Direction": "Sens d’écriture",
   "Left-to-Right (LTR)": "De gauche à droite (LTR)",
   "Right-to-Left (RTL)": "De droite à gauche (RTL)",
@@ -778,6 +796,15 @@ const FR: Record<string, string> = {
 };
 
 const ES: Record<string, string> = {
+  "Drop panel here (Side / Rows)": "Soltar panel aquí (Lateral / Filas)",
+  "Drop panel here (Bottom / Columns)": "Soltar panel aquí (Inferior / Columnas)",
+  "Move to bottom dock": "Mover al panel inferior",
+  "Move to side dock": "Mover al panel lateral",
+  "Drag to resize panels": "Arrastrar para redimensionar paneles",
+  "Drag panel titlebar to reorder or move between Side and Bottom dock": "Arrastra la barra de título para reordenar o mover entre docks",
+  "Expand panel": "Expandir panel",
+  "Minimize panel": "Minimizar panel",
+  "Close panel": "Cerrar panel",
   "Writing Direction": "Dirección de escritura",
   "Left-to-Right (LTR)": "De izquierda a derecha (LTR)",
   "Right-to-Left (RTL)": "De derecha a izquierda (RTL)",
@@ -999,6 +1026,15 @@ const ES: Record<string, string> = {
 };
 
 const IT: Record<string, string> = {
+  "Drop panel here (Side / Rows)": "Rilascia pannello qui (Lato / Righe)",
+  "Drop panel here (Bottom / Columns)": "Rilascia pannello qui (Basso / Colonne)",
+  "Move to bottom dock": "Sposta nel dock inferiore",
+  "Move to side dock": "Sposta nel dock laterale",
+  "Drag to resize panels": "Trascina per ridimensionare i pannelli",
+  "Drag panel titlebar to reorder or move between Side and Bottom dock": "Trascina la barra del titolo per riordinare o spostare tra i dock",
+  "Expand panel": "Espandi pannello",
+  "Minimize panel": "Riduci a icona pannello",
+  "Close panel": "Chiudi pannello",
   "Writing Direction": "Direzione di scrittura",
   "Left-to-Right (LTR)": "Da sinistra a destra (LTR)",
   "Right-to-Left (RTL)": "Da destra a sinistra (RTL)",
@@ -1220,6 +1256,15 @@ const IT: Record<string, string> = {
 };
 
 const PL: Record<string, string> = {
+  "Drop panel here (Side / Rows)": "Upuść panel tutaj (Bok / Wiersze)",
+  "Drop panel here (Bottom / Columns)": "Upuść panel tutaj (Dół / Kolumny)",
+  "Move to bottom dock": "Przenieś do dolnego doku",
+  "Move to side dock": "Przenieś do bocznego doku",
+  "Drag to resize panels": "Przeciągnij, aby zmienić rozmiar paneli",
+  "Drag panel titlebar to reorder or move between Side and Bottom dock": "Przeciągnij pasek tytułu, aby zmienić kolejność lub przenieść między dokami",
+  "Expand panel": "Rozwiń panel",
+  "Minimize panel": "Zwiń panel",
+  "Close panel": "Zamknij panel",
   "Writing Direction": "Kierunek pisania",
   "Left-to-Right (LTR)": "Od lewej do prawej (LTR)",
   "Right-to-Left (RTL)": "Od prawej do lewej (RTL)",
@@ -1441,6 +1486,15 @@ const PL: Record<string, string> = {
 };
 
 const NL: Record<string, string> = {
+  "Drop panel here (Side / Rows)": "Zet paneel hier neer (Zijkant / Rijen)",
+  "Drop panel here (Bottom / Columns)": "Zet paneel hier neer (Onder / Kolommen)",
+  "Move to bottom dock": "Verplaats naar onderste dock",
+  "Move to side dock": "Verplaats naar zij-dock",
+  "Drag to resize panels": "Sleep om panelen te schalen",
+  "Drag panel titlebar to reorder or move between Side and Bottom dock": "Sleep de titelbalk om te herschikken of tussen docks te verplaatsen",
+  "Expand panel": "Paneel uitvouwen",
+  "Minimize panel": "Paneel minimaliseren",
+  "Close panel": "Paneel sluiten",
   "Writing Direction": "Schrijfrichting",
   "Left-to-Right (LTR)": "Van links naar rechts (LTR)",
   "Right-to-Left (RTL)": "Van rechts naar links (RTL)",
@@ -1662,6 +1716,15 @@ const NL: Record<string, string> = {
 };
 
 const RU: Record<string, string> = {
+  "Drop panel here (Side / Rows)": "Перетащите панель сюда (Сбоку / Строки)",
+  "Drop panel here (Bottom / Columns)": "Перетащите панель сюда (Снизу / Столбцы)",
+  "Move to bottom dock": "Переместить в нижнюю панель",
+  "Move to side dock": "Переместить в боковую панель",
+  "Drag to resize panels": "Перетащите для изменения размера панелей",
+  "Drag panel titlebar to reorder or move between Side and Bottom dock": "Перетащите заголовок для изменения порядка или переноса между доками",
+  "Expand panel": "Развернуть панель",
+  "Minimize panel": "Свернуть панель",
+  "Close panel": "Закрыть панель",
   "Writing Direction": "Направление письма",
   "Left-to-Right (LTR)": "Слева направо (LTR)",
   "Right-to-Left (RTL)": "Справа налево (RTL)",
@@ -1816,6 +1879,15 @@ const RU: Record<string, string> = {
 };
 
 const ZH: Record<string, string> = {
+  "Drop panel here (Side / Rows)": "将面板拖放到此处（侧边 / 行）",
+  "Drop panel here (Bottom / Columns)": "将面板拖放到此处（底部 / 列）",
+  "Move to bottom dock": "移动到底部停靠栏",
+  "Move to side dock": "移动到侧边停靠栏",
+  "Drag to resize panels": "拖动以调整面板大小",
+  "Drag panel titlebar to reorder or move between Side and Bottom dock": "拖动面板标题栏以重新排序或在侧边与底部停靠栏间移动",
+  "Expand panel": "展开面板",
+  "Minimize panel": "最小化面板",
+  "Close panel": "关闭面板",
   "Writing Direction": "书写方向",
   "Left-to-Right (LTR)": "从左到右 (LTR)",
   "Right-to-Left (RTL)": "从右到左 (RTL)",
@@ -1970,6 +2042,15 @@ const ZH: Record<string, string> = {
 };
 
 const JA: Record<string, string> = {
+  "Drop panel here (Side / Rows)": "ここにパネルをドロップ（サイド / 行）",
+  "Drop panel here (Bottom / Columns)": "ここにパネルをドロップ（下部 / 列）",
+  "Move to bottom dock": "下部ドックへ移動",
+  "Move to side dock": "サイドドックへ移動",
+  "Drag to resize panels": "ドラッグしてパネルサイズを変更",
+  "Drag panel titlebar to reorder or move between Side and Bottom dock": "タイトルバーをドラッグして並べ替えやサイド/下部ドック間移動",
+  "Expand panel": "パネルを展開",
+  "Minimize panel": "パネルを最小化",
+  "Close panel": "パネルを閉じる",
   "Writing Direction": "書字方向",
   "Left-to-Right (LTR)": "左から右 (LTR)",
   "Right-to-Left (RTL)": "右から左 (RTL)",
@@ -2124,6 +2205,15 @@ const JA: Record<string, string> = {
 };
 
 const PT: Record<string, string> = {
+  "Drop panel here (Side / Rows)": "Solte o painel aqui (Lateral / Linhas)",
+  "Drop panel here (Bottom / Columns)": "Solte o painel aqui (Inferior / Colunas)",
+  "Move to bottom dock": "Mover para o dock inferior",
+  "Move to side dock": "Mover para o dock lateral",
+  "Drag to resize panels": "Arraste para redimensionar os painéis",
+  "Drag panel titlebar to reorder or move between Side and Bottom dock": "Arraste a barra de título para reordenar ou mover entre docks",
+  "Expand panel": "Expandir painel",
+  "Minimize panel": "Minimizar painel",
+  "Close panel": "Fechar painel",
   "Writing Direction": "Direção de escrita",
   "Left-to-Right (LTR)": "Da esquerda para a direita (LTR)",
   "Right-to-Left (RTL)": "Da direita para a esquerda (RTL)",
@@ -2278,6 +2368,15 @@ const PT: Record<string, string> = {
 };
 
 const KO: Record<string, string> = {
+  "Drop panel here (Side / Rows)": "여기에 패널 놓기 (측면 / 행)",
+  "Drop panel here (Bottom / Columns)": "여기에 패널 놓기 (하단 / 열)",
+  "Move to bottom dock": "하단 도크로 이동",
+  "Move to side dock": "측면 도크로 이동",
+  "Drag to resize panels": "드래그하여 패널 크기 조정",
+  "Drag panel titlebar to reorder or move between Side and Bottom dock": "제목 표시줄을 드래그하여 순서를 바꾸거나 측면/하단 도크로 이동",
+  "Expand panel": "패널 펼치기",
+  "Minimize panel": "패널 최소화",
+  "Close panel": "패널 닫기",
   "Writing Direction": "쓰기 방향",
   "Left-to-Right (LTR)": "왼쪽에서 오른쪽 (LTR)",
   "Right-to-Left (RTL)": "오른쪽에서 왼쪽 (RTL)",
@@ -2432,6 +2531,15 @@ const KO: Record<string, string> = {
 };
 
 const TR: Record<string, string> = {
+  "Drop panel here (Side / Rows)": "Paneli buraya bırakın (Yan / Satırlar)",
+  "Drop panel here (Bottom / Columns)": "Paneli buraya bırakın (Alt / Sütunlar)",
+  "Move to bottom dock": "Alt yuvaya taşı",
+  "Move to side dock": "Yan yuvaya taşı",
+  "Drag to resize panels": "Panelleri yeniden boyutlandırmak için sürükleyin",
+  "Drag panel titlebar to reorder or move between Side and Bottom dock": "Sıralamak veya yan/alt yuva arasında taşımak için başlık çubuğunu sürükleyin",
+  "Expand panel": "Paneli genişlet",
+  "Minimize panel": "Paneli küçült",
+  "Close panel": "Paneli kapat",
   "Writing Direction": "Yazım Yönü",
   "Left-to-Right (LTR)": "Soldan Sağa (LTR)",
   "Right-to-Left (RTL)": "Sağdan Sola (RTL)",

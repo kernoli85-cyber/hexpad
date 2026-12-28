@@ -6,6 +6,11 @@ const LANG_INDEX: Record<Exclude<Lang, "en">, number> = {
 };
 
 const PLUGIN_DICT: Record<string, readonly string[]> = {
+  "CSV Power-Tools": ["CSV-Werkzeuge","Outils CSV","Herramientas CSV","Strumenti CSV","Narzędzia CSV","CSV-hulpmiddelen","Инструменты CSV","CSV 强力工具","CSV ツール","Ferramentas CSV","CSV 도구","CSV Araçları"],
+  "Format Converter": ["Format-Konverter","Convertisseur de format","Conversor de formato","Convertitore di formato","Konwerter formatów","Formaatconverter","Конвертер форматов","格式转换器","フォーマット変換","Conversor de formato","형식 변환기","Biçim Dönüştürücü"],
+  "Text Toolbox": ["Text-Werkzeugkasten","Boîte à outils texte","Caja de herramientas de texto","Strumenti testo","Przybornik tekstowy","Teksthulpmiddelen","Текстовые инструменты","文本工具箱","テキストツールボックス","Caixa de texto","텍스트 도구 상자","Metin Araç Kutusu"],
+  "Markdown Live-TOC": ["Markdown-Inhaltsverzeichnis","Sommaire Markdown","Índice Markdown","Indice Markdown","Spis treści Markdown","Markdown-inhoudsopgave","Оглавление Markdown","Markdown 目录","Markdown 目次","Índice Markdown","Markdown 목차","Markdown İçindekiler"],
+  "Hex Structure Templates": ["Hex-Strukturvorlagen","Modèles de structure Hex","Plantillas de estructura Hex","Modelli struttura Hex","Szablony struktur Hex","Hex-structuursjablonen","Шаблоны Hex-структур","Hex 结构模板","Hex 構造テンプレート","Modelos de estrutura Hex","Hex 구조 템플릿","Hex Yapı Şablonları"],
   "Open .pdf…": [
     "PDF öffnen…",
     "Ouvrir .pdf…",

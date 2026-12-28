@@ -834,6 +834,12 @@ function updateToolbar() {
   qh.toggleAttribute("disabled", !has);
   qh.setAttribute("aria-pressed", String(!!d?.showHex));
   $("#q-sidebar")?.setAttribute("aria-pressed", String(sidebarVisible()));
+  const qt = document.getElementById("q-tail");
+  if (qt) {
+    const tailOn = Boolean(d?.tailCtl);
+    qt.classList.toggle("tail-active", tailOn);
+    qt.setAttribute("aria-pressed", String(tailOn));
+  }
 }
 
 /* ---------- per-group tab strips ---------- */
@@ -1191,6 +1197,12 @@ function renderLayout() {
       qbar.appendChild(mkQBtn("g-act-close", t("Close this group"), svgCloseGrp, () => { void closeGroupInteractive(g); }));
     }
     strip.append(tabs, plus, qbar);
+    if (g === groups[groups.length - 1]) {
+      const pslot = document.createElement("div");
+      pslot.id = "plugin-tabbar-slot";
+      pslot.className = "g-plugin-bar hidden";
+      strip.appendChild(pslot);
+    }
     strip.addEventListener("contextmenu", e => {
       if ((e.target as HTMLElement).closest(".tab")) return;
       e.preventDefault();
@@ -1284,6 +1296,7 @@ function renderLayout() {
     }
   });
   renderTabs();
+  renderPluginToolbarSlot();
 }
 
 function moveTab(id: number, targetG: number, index?: number) {
@@ -4260,16 +4273,9 @@ async function openNewWindow(path?: string) {
 
 async function openFile() {
   try {
-    const p = await invoke<FilePayload | null>("open_file");
-    if (p) {
-      if (p.path && await tryHandlePluginFile(p.path)) { pushRecent(p.path); return; }
-      if (p.size > LARGE_FILE_LIMIT) {
-        await openLargeFileTab(p.path);
-        return;
-      }
-      if (!(await guardLarge(p))) return;
-      createDoc(p);
-      if (p.path) pushRecent(p.path);
+    const picked = await invoke<string | null>("pick_open_file_path");
+    if (picked) {
+      await openPathsInto([picked], focusedGroup);
     }
   } catch (e) {
     console.error(e);
@@ -5404,7 +5410,7 @@ function buildToolbar() {
 }
 
 function renderPluginToolbarSlot() {
-  const slot = document.getElementById("plugin-toolbar-slot");
+  const slot = document.getElementById("plugin-tabbar-slot");
   if (!slot) return;
   slot.innerHTML = "";
   const btns = getPluginToolbarButtons();
@@ -5413,22 +5419,19 @@ function renderPluginToolbarSlot() {
     return;
   }
   slot.classList.remove("hidden");
-  const sep = document.createElement("span");
-  sep.className = "tb-sep";
-  slot.appendChild(sep);
   for (const bdef of btns) {
     const b = document.createElement("button");
     b.type = "button";
-    b.className = "qbtn icon plugin-qbtn";
+    b.className = "g-qbtn plugin-qbtn";
     b.id = `q-plugin-${bdef.id}`;
     b.setAttribute("data-plugin-btn", bdef.id);
     b.setAttribute("data-plugin-id", bdef.pluginId);
     b.title = bdef.title;
     b.setAttribute("aria-label", bdef.title);
     b.innerHTML = bdef.iconSvg;
-    // v2.6.3: toolbar buttons that open a dock panel toggle it — a second click on the
-    // button of the active, visible dock tab closes the panel again.
-    b.addEventListener("click", () => {
+    // v2.6.4: Dock buttons toggle their panel (open -> expand if minimized -> close if expanded)
+    b.addEventListener("click", (e) => {
+      e.stopPropagation();
       const dockId = dockIdForToolbarButton(bdef.id, bdef.pluginId);
       if (dockId && isDockPanelActiveVisible(dockId)) {
         closeDockPanel(dockId);
@@ -5443,6 +5446,7 @@ function renderPluginToolbarSlot() {
     });
     slot.appendChild(b);
   }
+  syncDockToolbarActive();
 }
 
 const TOOLBAR_DOCK_ALIASES: Record<string, string> = {};
@@ -5454,12 +5458,14 @@ function dockIdForToolbarButton(btnId: string, pluginId: string): string | null 
   return btnId || pluginId || null;
 }
 function syncDockToolbarActive() {
-  document.querySelectorAll<HTMLElement>("#plugin-toolbar-slot [data-plugin-btn]").forEach(b => {
+  document.querySelectorAll<HTMLElement>(".plugin-qbtn[data-plugin-btn]").forEach(b => {
     const id = b.getAttribute("data-plugin-btn") || "";
     const pid = b.getAttribute("data-plugin-id") || "";
-    const active = isDockPanelActiveVisible(id) || isDockPanelActiveVisible(pid);
-    b.classList.toggle("dock-active", active);
-    b.setAttribute("aria-pressed", active ? "true" : "false");
+    const visible = isDockPanelActiveVisible(id) || isDockPanelActiveVisible(pid);
+    const open = isDockPanelOpen(id) || isDockPanelOpen(pid);
+    b.classList.toggle("dock-active", open);
+    b.classList.toggle("dock-minimized", open && !visible);
+    b.setAttribute("aria-pressed", open ? "true" : "false");
   });
 }
 window.addEventListener("hexpad-dock-changed", () => syncDockToolbarActive());

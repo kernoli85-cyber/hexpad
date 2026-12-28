@@ -103,11 +103,11 @@ Var OldMainBinaryName
 ; HexPad v2.6.1: Graceful WM_CLOSE first (up to 3s), then fallback KillProcess, then clean crash sentinel
 !macro HexPadCloseRunningApp executableName productName
   !define HpCloseID ${__LINE__}
-  nsis_tauri_utils::StrReplace "$(appRunning)" "{{product_name}}" "${productName}"
+  nsis_tauri_utils::StrReplace "$(appRunning)" "\{{product_name}}" "${productName}"
   Pop $R1
-  nsis_tauri_utils::StrReplace "$(appRunningOkKill)" "{{product_name}}" "${productName}"
+  nsis_tauri_utils::StrReplace "$(appRunningOkKill)" "\{{product_name}}" "${productName}"
   Pop $R2
-  nsis_tauri_utils::StrReplace "$(failedToKillApp)" "{{product_name}}" "${productName}"
+  nsis_tauri_utils::StrReplace "$(failedToKillApp)" "\{{product_name}}" "${productName}"
   Pop $R3
   !if "${INSTALLMODE}" == "currentUser"
     nsis_tauri_utils::FindProcessCurrentUser "${executableName}"
@@ -961,6 +961,90 @@ Section "HTTP / REST Scratchpad (.http)" SecHttp
   File "..\..\..\..\..\official-plugins\http-scratchpad\plugin.js"
   File "..\..\..\..\..\official-plugins\http-scratchpad\hexpad-plugin-http.exe"
   SetOutPath "$INSTDIR"
+SectionEnd
+
+
+; HexPad v2.6.4: Remove deselected official plugins & write .installer-selection.json for AppData sync
+Section "-SyncPluginSelection" SecSyncPluginSelection
+  CreateDirectory "$INSTDIR\plugins"
+  StrCpy $R1 "" ; selected JSON array items
+  StrCpy $R2 "" ; deselected JSON array items
+
+  ${If} ${SectionIsSelected} ${SecJsPlugins}
+    StrCpy $R1 '$R1"regex-lab","format-converter","csv-tools","text-toolbox","markdown-toc","hex-templates",'
+  ${Else}
+    RMDir /r "$INSTDIR\plugins\regex-lab"
+    RMDir /r "$INSTDIR\plugins\format-converter"
+    RMDir /r "$INSTDIR\plugins\csv-tools"
+    RMDir /r "$INSTDIR\plugins\text-toolbox"
+    RMDir /r "$INSTDIR\plugins\markdown-toc"
+    RMDir /r "$INSTDIR\plugins\hex-templates"
+    StrCpy $R2 '$R2"regex-lab","format-converter","csv-tools","text-toolbox","markdown-toc","hex-templates",'
+  ${EndIf}
+
+  ${If} ${SectionIsSelected} ${SecOffice}
+    StrCpy $R1 '$R1"office-studio",'
+  ${Else}
+    RMDir /r "$INSTDIR\plugins\office-studio"
+    StrCpy $R2 '$R2"office-studio",'
+  ${EndIf}
+
+  ${If} ${SectionIsSelected} ${SecPdf}
+    StrCpy $R1 '$R1"pdf-studio",'
+  ${Else}
+    RMDir /r "$INSTDIR\plugins\pdf-studio"
+    StrCpy $R2 '$R2"pdf-studio",'
+  ${EndIf}
+
+  ${If} ${SectionIsSelected} ${SecOcr}
+    StrCpy $R1 '$R1"local-ocr",'
+  ${Else}
+    RMDir /r "$INSTDIR\plugins\local-ocr"
+    StrCpy $R2 '$R2"local-ocr",'
+  ${EndIf}
+
+  ${If} ${SectionIsSelected} ${SecSqlite}
+    StrCpy $R1 '$R1"sqlite-browser",'
+  ${Else}
+    RMDir /r "$INSTDIR\plugins\sqlite-browser"
+    StrCpy $R2 '$R2"sqlite-browser",'
+  ${EndIf}
+
+  ${If} ${SectionIsSelected} ${SecArchive}
+    StrCpy $R1 '$R1"archive-inspector",'
+  ${Else}
+    RMDir /r "$INSTDIR\plugins\archive-inspector"
+    StrCpy $R2 '$R2"archive-inspector",'
+  ${EndIf}
+
+  ${If} ${SectionIsSelected} ${SecHttp}
+    StrCpy $R1 '$R1"http-scratchpad",'
+  ${Else}
+    RMDir /r "$INSTDIR\plugins\http-scratchpad"
+    StrCpy $R2 '$R2"http-scratchpad",'
+  ${EndIf}
+
+  ; Trim trailing commas from $R1 and $R2
+  StrLen $R3 $R1
+  ${If} $R3 > 0
+    IntOp $R3 $R3 - 1
+    StrCpy $R1 $R1 $R3
+  ${EndIf}
+  StrLen $R3 $R2
+  ${If} $R3 > 0
+    IntOp $R3 $R3 - 1
+    StrCpy $R2 $R2 $R3
+  ${EndIf}
+
+  ; Unique 64-bit FILETIME stamp for this installer run
+  System::Call 'kernel32::GetSystemTimeAsFileTime(*l.r9)'
+
+  ClearErrors
+  FileOpen $R8 "$INSTDIR\plugins\.installer-selection.json" w
+  ${IfNot} ${Errors}
+    FileWrite $R8 '{"version":"${VERSION}","stamp":"$9","selected":[$R1],"deselected":[$R2]}'
+    FileClose $R8
+  ${EndIf}
 SectionEnd
 
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN

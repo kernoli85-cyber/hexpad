@@ -392,6 +392,7 @@ async function loadSinglePlugin(info: InstalledPluginInfo): Promise<void> {
     t: (key: string, fallback?: string) => pluginT(key, fallback),
     pluginId: info.id,
     esc: escHtml,
+    escapeHtml: escHtml,
     humanBytes,
     toast: (msg: string, level: "info" | "ok" | "warn" | "error" = "info") => hostCtx?.toast(msg, level),
     openDockPanel,

@@ -583,6 +583,20 @@ fn add_to_recent_docs(_path: &std::path::Path) {}
 /* ---------- file commands ---------- */
 
 #[command]
+fn pick_open_file_path() -> Result<Option<String>, String> {
+    let picked = rfd::FileDialog::new()
+        .add_filter("All Supported", &["txt","md","markdown","json","csv","log","ini","cfg","conf","xml","yml","yaml","toml","js","ts","tsx","jsx","rs","py","c","cpp","h","hpp","cs","go","java","html","htm","css","scss","sh","bat","ps1","sql","pdf","docx","xlsx","sqlite","sqlite3","db","db3","zip","tar","gz","tgz"])
+        .add_filter("Text & Code", &["txt","md","markdown","json","csv","log","ini","cfg","conf","xml","yml","yaml","toml","js","ts","tsx","jsx","rs","py","c","cpp","h","hpp","cs","go","java","html","htm","css","scss","sh","bat","ps1","sql"])
+        .add_filter("PDF Documents", &["pdf"])
+        .add_filter("Office Documents", &["docx","xlsx"])
+        .add_filter("SQLite Databases", &["sqlite","sqlite3","db","db3"])
+        .add_filter("Archives", &["zip","tar","gz","tgz"])
+        .add_filter("All files", &["*"])
+        .pick_file();
+    Ok(picked.map(|p| p.to_string_lossy().to_string()))
+}
+
+#[command]
 fn open_file() -> Result<Option<FilePayload>, String> {
     let Some(path) = rfd::FileDialog::new()
         .add_filter("All Supported", &["txt","md","markdown","json","csv","log","ini","cfg","conf","xml","yml","yaml","toml","js","ts","tsx","jsx","rs","py","c","cpp","h","hpp","cs","go","java","html","htm","css","scss","sh","bat","ps1","sql","pdf","docx","xlsx","sqlite","sqlite3","db","db3","zip","tar","gz","tgz"])
@@ -2924,7 +2938,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            open_file, open_path, open_path_with_encoding, save_file, save_file_as, export_text_file,
+            open_file,
+            pick_open_file_path, open_path, open_path_with_encoding, save_file, save_file_as, export_text_file,
             read_hex, write_hex, confirm_action, show_info,
             load_settings, save_settings,
             save_session, load_session,
@@ -3268,11 +3283,11 @@ mod tests {
     fn win32_wide_path_encodes_unicode_and_rejects_invalid() {
         assert!(encode_win32_wide_path(std::path::Path::new("")).is_none());
         assert!(encode_win32_wide_path(std::path::Path::new("bad\0path.txt")).is_none());
-        let p = std::path::Path::new(r"C:\Users\alice\Büro\Notizen.md");
+        let p = std::path::Path::new(r"C:\Users\example\Büro\Notizen.md");
         let wide = encode_win32_wide_path(p).expect("valid unicode path");
         assert_eq!(*wide.last().unwrap(), 0u16);
         let decoded = String::from_utf16(&wide[..wide.len() - 1]).unwrap();
-        assert_eq!(decoded, r"C:\Users\alice\Büro\Notizen.md");
+        assert_eq!(decoded, r"C:\Users\example\Büro\Notizen.md");
     }
 
     #[test]

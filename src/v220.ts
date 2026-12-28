@@ -1,5 +1,6 @@
-// HexPad v2.3.0 — Plugin API v1.2.0 STABLE Host: Native Dock & Tab-View Infrastructure
-// Lean Core: zero hardcoded plugins! Plugins register/unregister dynamically via src/v230.ts.
+// HexPad v2.6.4 — Plugin API v1.2.0 STABLE Host: Modern Multi-Panel Dock & Tab-View Infrastructure
+// Side Dock: vertical rows | Bottom Dock: horizontal columns | Drag & Drop | Minimize | Close | Splitters
+import { t } from "./i18n";
 
 export type DockSide = "right" | "bottom" | "left";
 
@@ -80,16 +81,55 @@ const fileHandlers: { id: string; extensions: string[]; handler: (path: string, 
 const statusItems = new Map<string, StatusItemDef>();
 const contextMenus = new Map<string, ContextMenuDef>();
 
+const DOCK_LAYOUT_KEY = "hexpad.dockLayout.v264";
+
+interface PersistedDockLayout {
+  panelSides: Record<string, "right" | "bottom">;
+  rightSize: number;
+  bottomSize: number;
+  weights: Record<string, number>;
+}
+
 interface DockSideState {
   openIds: string[];
-  activeId: string | null;
+  minimizedIds: Set<string>;
+  weights: Record<string, number>;
   size: number;
 }
 
+function loadDockLayout(): PersistedDockLayout {
+  try {
+    const raw = localStorage.getItem(DOCK_LAYOUT_KEY);
+    if (raw) {
+      const p = JSON.parse(raw);
+      return {
+        panelSides: p.panelSides && typeof p.panelSides === "object" ? p.panelSides : {},
+        rightSize: typeof p.rightSize === "number" ? Math.max(240, Math.min(720, p.rightSize)) : 360,
+        bottomSize: typeof p.bottomSize === "number" ? Math.max(160, Math.min(520, p.bottomSize)) : 250,
+        weights: p.weights && typeof p.weights === "object" ? p.weights : {},
+      };
+    }
+  } catch { /* ignore */ }
+  return { panelSides: {}, rightSize: 360, bottomSize: 250, weights: {} };
+}
+
+const persistedLayout: PersistedDockLayout = loadDockLayout();
+
+function saveDockLayout() {
+  try {
+    persistedLayout.rightSize = dockState.right.size;
+    persistedLayout.bottomSize = dockState.bottom.size;
+    Object.assign(persistedLayout.weights, dockState.right.weights, dockState.bottom.weights);
+    localStorage.setItem(DOCK_LAYOUT_KEY, JSON.stringify(persistedLayout));
+  } catch { /* ignore */ }
+}
+
 const dockState: Record<"right" | "bottom", DockSideState> = {
-  right: { openIds: [], activeId: null, size: 360 },
-  bottom: { openIds: [], activeId: null, size: 260 },
+  right: { openIds: [], minimizedIds: new Set(), weights: { ...persistedLayout.weights }, size: persistedLayout.rightSize },
+  bottom: { openIds: [], minimizedIds: new Set(), weights: { ...persistedLayout.weights }, size: persistedLayout.bottomSize },
 };
+
+let draggedPanelId: string | null = null;
 
 export function escHtml(s: string): string {
   return String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]!));
@@ -234,6 +274,7 @@ function wireDockResizers() {
       const onUp = () => {
         window.removeEventListener("mousemove", onMove);
         window.removeEventListener("mouseup", onUp);
+        saveDockLayout();
       };
       window.addEventListener("mousemove", onMove);
       window.addEventListener("mouseup", onUp);
@@ -252,10 +293,105 @@ function wireDockResizers() {
       const onUp = () => {
         window.removeEventListener("mousemove", onMove);
         window.removeEventListener("mouseup", onUp);
+        saveDockLayout();
       };
       window.addEventListener("mousemove", onMove);
       window.addEventListener("mouseup", onUp);
     });
+  }
+
+  // Wire dock-level drag & drop targets (allows dropping into an empty or occupied dock)
+  for (const side of ["right", "bottom"] as const) {
+    const host = document.getElementById(side === "right" ? "dock-right" : "dock-bottom");
+    if (!host) continue;
+    host.addEventListener("dragover", e => {
+      if (!draggedPanelId) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+      host.classList.add("v220-drop-active");
+    });
+    host.addEventListener("dragleave", e => {
+      if (!host.contains(e.relatedTarget as Node)) {
+        host.classList.remove("v220-drop-active");
+      }
+    });
+    host.addEventListener("drop", e => {
+      if (!draggedPanelId) return;
+      e.preventDefault();
+      host.classList.remove("v220-drop-active");
+      const pid = draggedPanelId;
+      endPanelDrag();
+      moveDockPanelTo(pid, side);
+    });
+  }
+}
+
+function beginPanelDrag(id: string) {
+  draggedPanelId = id;
+  document.body.classList.add("v220-dock-dragging");
+  for (const side of ["right", "bottom"] as const) {
+    const host = document.getElementById(side === "right" ? "dock-right" : "dock-bottom");
+    if (!host) continue;
+    if (!dockState[side].openIds.length) {
+      host.classList.remove("hidden");
+      host.classList.add("v220-drop-empty");
+      if (side === "right") host.style.width = "160px";
+      else host.style.height = "84px";
+      const lbl = side === "right" ? t("Drop panel here (Side / Rows)") : t("Drop panel here (Bottom / Columns)");
+      host.innerHTML = `<div class="v220-drop-placeholder"><span>${escHtml(lbl)}</span></div>`;
+    }
+  }
+}
+
+function endPanelDrag() {
+  draggedPanelId = null;
+  document.body.classList.remove("v220-dock-dragging");
+  for (const side of ["right", "bottom"] as const) {
+    const host = document.getElementById(side === "right" ? "dock-right" : "dock-bottom");
+    if (!host) continue;
+    host.classList.remove("v220-drop-active", "v220-drop-empty");
+    host.querySelectorAll(".drop-before, .drop-after").forEach(el => el.classList.remove("drop-before", "drop-after"));
+    if (!dockState[side].openIds.length) {
+      host.classList.add("hidden");
+      host.innerHTML = "";
+    }
+  }
+}
+
+export function moveDockPanelTo(id: string, targetSide: "right" | "bottom", insertBeforeId?: string, insertAfter?: boolean) {
+  if (!dockPanels.has(id)) return;
+  const other: "right" | "bottom" = targetSide === "right" ? "bottom" : "right";
+  const wasMinimized = dockState.right.minimizedIds.has(id) || dockState.bottom.minimizedIds.has(id);
+  dockState[other].openIds = dockState[other].openIds.filter(x => x !== id);
+  dockState[other].minimizedIds.delete(id);
+
+  const list = dockState[targetSide].openIds.filter(x => x !== id);
+  if (insertBeforeId && list.includes(insertBeforeId)) {
+    const idx = list.indexOf(insertBeforeId);
+    list.splice(insertAfter ? idx + 1 : idx, 0, id);
+  } else {
+    list.push(id);
+  }
+  dockState[targetSide].openIds = list;
+  if (wasMinimized) dockState[targetSide].minimizedIds.add(id);
+  else dockState[targetSide].minimizedIds.delete(id);
+
+  persistedLayout.panelSides[id] = targetSide;
+  saveDockLayout();
+  renderDockSide(other);
+  renderDockSide(targetSide);
+  notifyDockChanged();
+}
+
+export function toggleMinimizeDockPanel(id: string) {
+  for (const side of ["right", "bottom"] as const) {
+    if (dockState[side].openIds.includes(id)) {
+      if (dockState[side].minimizedIds.has(id)) dockState[side].minimizedIds.delete(id);
+      else dockState[side].minimizedIds.add(id);
+      renderDockSide(side);
+      notifyDockChanged();
+      return;
+    }
   }
 }
 
@@ -266,94 +402,203 @@ function renderDockSide(side: "right" | "bottom") {
   if (!host) return;
   st.openIds = st.openIds.filter(id => dockPanels.has(id));
   if (!st.openIds.length) {
-    st.activeId = null;
-    host.classList.add("hidden");
-    resizer?.classList.add("hidden");
-    host.innerHTML = "";
+    if (!draggedPanelId) {
+      host.classList.add("hidden");
+      resizer?.classList.add("hidden");
+      host.innerHTML = "";
+    }
     return;
   }
-  if (!st.activeId || !st.openIds.includes(st.activeId)) st.activeId = st.openIds[0];
-  host.classList.remove("hidden");
+
+  host.classList.remove("hidden", "v220-drop-empty");
   resizer?.classList.remove("hidden");
   if (side === "right") host.style.width = `${st.size}px`;
   else host.style.height = `${st.size}px`;
 
-  const otherSide = side === "right" ? "bottom" : "right";
-  host.innerHTML = `
-    <div class="v220-dock-hdr">
-      <div class="v220-dock-tabs">
-        ${st.openIds.map(id => {
-          const p = dockPanels.get(id)!;
-          return `<button class="v220-dock-tab ${id === st.activeId ? "active" : ""}" data-tab="${escHtml(id)}" title="${escHtml(p.title)}"><span>${p.icon}</span><span>${escHtml(p.title)}</span><span class="v220-dock-x" data-close="${escHtml(id)}" title="Close panel">×</span></button>`;
-        }).join("")}
-      </div>
-      <div class="v220-dock-actions">
-        <button class="v220-dock-act" id="dock-move-${side}" title="Move to ${otherSide} dock">${side === "right" ? "⬇" : "➡"}</button>
-        <button class="v220-dock-act" id="dock-close-all-${side}" title="Close dock">✕</button>
-      </div>
-    </div>
-    <div class="v220-dock-body" id="dock-body-${side}"></div>
-  `;
+  host.innerHTML = "";
+  const container = document.createElement("div");
+  container.className = side === "right" ? "v220-panels-rows" : "v220-panels-cols";
+  host.appendChild(container);
 
-  host.querySelectorAll("[data-tab]").forEach(btn => {
-    btn.addEventListener("click", e => {
-      if ((e.target as HTMLElement).closest("[data-close]")) return;
-      const tabId = btn.getAttribute("data-tab");
-      // v2.6.3: clicking the already active dock tab closes that panel (toggle)
-      if (tabId && tabId === st.activeId) {
-        closeDockPanel(tabId);
-        return;
+  const otherSide: "right" | "bottom" = side === "right" ? "bottom" : "right";
+  const moveLabel = side === "right" ? t("Move to bottom dock") : t("Move to side dock");
+  const moveGlyph = side === "right" ? "⬇" : "➡";
+
+  const cards: { id: string; el: HTMLElement; minimized: boolean }[] = [];
+
+  for (let i = 0; i < st.openIds.length; i++) {
+    const id = st.openIds[i];
+    const p = dockPanels.get(id)!;
+    const isMin = st.minimizedIds.has(id);
+    const weight = st.weights[id] ?? 1;
+
+    // Inter-panel splitter between adjacent panels
+    if (i > 0) {
+      const prevId = st.openIds[i - 1];
+      const prevMin = st.minimizedIds.has(prevId);
+      if (!prevMin && !isMin) {
+        const split = document.createElement("div");
+        split.className = side === "right" ? "v220-panel-splitter v220-panel-splitter-h" : "v220-panel-splitter v220-panel-splitter-v";
+        split.title = t("Drag to resize panels");
+        split.addEventListener("mousedown", e => {
+          e.preventDefault();
+          const cardA = cards[i - 1]?.el;
+          const cardB = cards[i]?.el;
+          if (!cardA || !cardB) return;
+          const startPos = side === "right" ? e.clientY : e.clientX;
+          const rectA = cardA.getBoundingClientRect();
+          const rectB = cardB.getBoundingClientRect();
+          const sizeA = side === "right" ? rectA.height : rectA.width;
+          const sizeB = side === "right" ? rectB.height : rectB.width;
+          const total = Math.max(120, sizeA + sizeB);
+          const wA0 = st.weights[prevId] ?? 1;
+          const wB0 = st.weights[id] ?? 1;
+          const sumW = wA0 + wB0;
+          const onMove = (ev: MouseEvent) => {
+            const delta = (side === "right" ? ev.clientY : ev.clientX) - startPos;
+            const minPx = side === "right" ? 72 : 130;
+            const newA = Math.max(minPx, Math.min(total - minPx, sizeA + delta));
+            const fracA = newA / total;
+            st.weights[prevId] = Math.max(0.15, sumW * fracA);
+            st.weights[id] = Math.max(0.15, sumW * (1 - fracA));
+            cardA.style.flex = `${st.weights[prevId]} 1 0px`;
+            cardB.style.flex = `${st.weights[id]} 1 0px`;
+          };
+          const onUp = () => {
+            window.removeEventListener("mousemove", onMove);
+            window.removeEventListener("mouseup", onUp);
+            saveDockLayout();
+          };
+          window.addEventListener("mousemove", onMove);
+          window.addEventListener("mouseup", onUp);
+        });
+        container.appendChild(split);
       }
-      st.activeId = tabId;
-      renderDockSide(side);
-      notifyDockChanged();
+    }
+
+    const card = document.createElement("section");
+    card.className = "v220-panel-card" + (isMin ? " minimized" : "");
+    card.dataset.panelId = id;
+    card.style.flex = isMin ? "0 0 auto" : `${weight} 1 0px`;
+
+    const hdr = document.createElement("div");
+    hdr.className = "v220-panel-hdr";
+    hdr.draggable = true;
+    hdr.title = t("Drag panel titlebar to reorder or move between Side and Bottom dock");
+    hdr.innerHTML = `
+      <span class="v220-panel-grip" aria-hidden="true">⋮⋮</span>
+      <span class="v220-panel-icon">${p.icon}</span>
+      <span class="v220-panel-title">${escHtml(p.title)}</span>
+      <div class="v220-panel-acts">
+        <button type="button" class="v220-panel-act" data-act="move" title="${escHtml(moveLabel)}">${moveGlyph}</button>
+        <button type="button" class="v220-panel-act" data-act="min" title="${escHtml(isMin ? t("Expand panel") : t("Minimize panel"))}">${isMin ? "▸" : "▾"}</button>
+        <button type="button" class="v220-panel-act v220-panel-close" data-act="close" title="${escHtml(t("Close panel"))}">×</button>
+      </div>
+    `;
+
+    hdr.addEventListener("dblclick", e => {
+      if ((e.target as HTMLElement).closest("button")) return;
+      toggleMinimizeDockPanel(id);
     });
-  });
-  host.querySelectorAll("[data-close]").forEach(btn => {
-    btn.addEventListener("click", e => {
+    hdr.querySelector('[data-act="move"]')?.addEventListener("click", e => {
       e.stopPropagation();
-      const id = btn.getAttribute("data-close")!;
+      moveDockPanelTo(id, otherSide);
+    });
+    hdr.querySelector('[data-act="min"]')?.addEventListener("click", e => {
+      e.stopPropagation();
+      toggleMinimizeDockPanel(id);
+    });
+    hdr.querySelector('[data-act="close"]')?.addEventListener("click", e => {
+      e.stopPropagation();
       closeDockPanel(id);
     });
-  });
-  host.querySelector(`#dock-move-${side}`)?.addEventListener("click", () => {
-    const id = st.activeId;
-    if (!id) return;
-    closeDockPanel(id);
-    openDockPanel(id, otherSide);
-  });
-  host.querySelector(`#dock-close-all-${side}`)?.addEventListener("click", () => {
-    st.openIds = [];
-    st.activeId = null;
-    renderDockSide(side);
-    notifyDockChanged();
-  });
 
-  const body = host.querySelector(`#dock-body-${side}`) as HTMLElement | null;
-  const activeDef = st.activeId ? dockPanels.get(st.activeId) : null;
-  if (body && activeDef && ctx) {
-    try {
-      activeDef.render(body, ctx);
-    } catch (e) {
-      body.innerHTML = `<div class="v220-empty-sm">Panel render error: ${escHtml(String(e))}</div>`;
+    // Drag & drop events on panel header + card
+    hdr.addEventListener("dragstart", e => {
+      if ((e.target as HTMLElement).closest("button")) { e.preventDefault(); return; }
+      if (e.dataTransfer) {
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData("text/plain", "hexpad-panel:" + id);
+      }
+      card.classList.add("dragging");
+      // Defer showing empty drop-zone so drag image captures cleanly first
+      setTimeout(() => beginPanelDrag(id), 0);
+    });
+    hdr.addEventListener("dragend", () => {
+      card.classList.remove("dragging");
+      endPanelDrag();
+    });
+
+    card.addEventListener("dragover", e => {
+      if (!draggedPanelId || draggedPanelId === id) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+      const rect = card.getBoundingClientRect();
+      const after = side === "right"
+        ? (e.clientY - rect.top) > rect.height / 2
+        : (e.clientX - rect.left) > rect.width / 2;
+      card.classList.toggle("drop-before", !after);
+      card.classList.toggle("drop-after", after);
+    });
+    card.addEventListener("dragleave", () => {
+      card.classList.remove("drop-before", "drop-after");
+    });
+    card.addEventListener("drop", e => {
+      if (!draggedPanelId || draggedPanelId === id) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const rect = card.getBoundingClientRect();
+      const after = side === "right"
+        ? (e.clientY - rect.top) > rect.height / 2
+        : (e.clientX - rect.left) > rect.width / 2;
+      const pid = draggedPanelId;
+      endPanelDrag();
+      moveDockPanelTo(pid, side, id, after);
+    });
+
+    card.appendChild(hdr);
+
+    if (!isMin) {
+      const body = document.createElement("div");
+      body.className = "v220-panel-body";
+      card.appendChild(body);
+      if (ctx) {
+        try {
+          p.render(body, ctx);
+        } catch (e) {
+          body.innerHTML = `<div class="v220-empty-sm">Panel render error: ${escHtml(String(e))}</div>`;
+        }
+      }
     }
+
+    container.appendChild(card);
+    cards.push({ id, el: card, minimized: isMin });
   }
 }
 
-export function openDockPanel(id: string, sideOverride?: "right" | "bottom") {
+export function openDockPanel(id: string, sideOverride?: "right" | "bottom", forceSide = false) {
   const def = dockPanels.get(id);
   if (!def) {
     ctx?.toast(`Panel "${id}" is not installed or disabled`, "warn");
     return;
   }
-  const side: "right" | "bottom" = sideOverride ?? (def.side === "bottom" ? "bottom" : "right");
+  const remembered = persistedLayout.panelSides[id];
+  const side: "right" | "bottom" = forceSide && sideOverride
+    ? sideOverride
+    : (remembered ?? sideOverride ?? (def.side === "bottom" ? "bottom" : "right"));
   const other: "right" | "bottom" = side === "right" ? "bottom" : "right";
+
   dockState[other].openIds = dockState[other].openIds.filter(x => x !== id);
+  dockState[other].minimizedIds.delete(id);
   if (!dockState[side].openIds.includes(id)) {
     dockState[side].openIds.push(id);
-    if (def.defaultSize) dockState[side].size = def.defaultSize;
+    if (def.defaultSize && !persistedLayout.rightSize && side === "right") dockState[side].size = def.defaultSize;
   }
-  dockState[side].activeId = id;
+  // Opening an existing minimized panel expands it
+  dockState[side].minimizedIds.delete(id);
+  persistedLayout.panelSides[id] = side;
+  saveDockLayout();
   renderDockSide(other);
   renderDockSide(side);
   notifyDockChanged();
@@ -363,20 +608,18 @@ export function closeDockPanel(id: string) {
   for (const side of ["right", "bottom"] as const) {
     if (dockState[side].openIds.includes(id)) {
       dockState[side].openIds = dockState[side].openIds.filter(x => x !== id);
-      if (dockState[side].activeId === id) {
-        dockState[side].activeId = dockState[side].openIds[0] ?? null;
-      }
+      dockState[side].minimizedIds.delete(id);
       renderDockSide(side);
     }
   }
   notifyDockChanged();
 }
 
-/** v2.6.3: true if the panel is open and is the currently visible (active) tab of its dock. */
+/** True if the panel is open and expanded (not minimized) in either dock. */
 export function isDockPanelActiveVisible(id: string): boolean {
   for (const side of ["right", "bottom"] as const) {
     const st = dockState[side];
-    if (st.openIds.includes(id) && st.activeId === id) return true;
+    if (st.openIds.includes(id) && !st.minimizedIds.has(id)) return true;
   }
   return false;
 }
@@ -390,15 +633,14 @@ function notifyDockChanged() {
 }
 
 export function toggleDockPanel(id: string) {
-  const isOpen = dockState.right.openIds.includes(id) || dockState.bottom.openIds.includes(id);
-  if (isOpen) closeDockPanel(id);
+  if (isDockPanelActiveVisible(id)) closeDockPanel(id);
   else openDockPanel(id);
 }
 
 export function notifyDockActiveDocChanged() {
   renderStatusItems();
   for (const side of ["right", "bottom"] as const) {
-    if (dockState[side].activeId && dockState[side].openIds.length) {
+    if (dockState[side].openIds.length) {
       renderDockSide(side);
     }
   }
@@ -441,6 +683,8 @@ export function initV220(c: V220Ctx) {
     openDockPanel,
     closeDockPanel,
     toggleDockPanel,
+    moveDockPanelTo,
+    toggleMinimizeDockPanel,
     registerView,
     unregisterView,
     registerFileHandler,
@@ -452,6 +696,7 @@ export function initV220(c: V220Ctx) {
     selectHexRange: c.selectHexRange,
     toast: c.toast,
     esc: escHtml,
+    escapeHtml: escHtml,
     humanBytes,
   });
 }

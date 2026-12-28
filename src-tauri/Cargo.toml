@@ -1,6 +1,6 @@
 [package]
 name = "hexpad"
-version = "2.6.3"
+version = "2.6.4"
 description = "HexPad — Fast Cross-Platform Text & Hex Editor with Modular Plugins"
 authors = ["HexPad Contributors"]
 edition = "2021"

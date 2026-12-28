@@ -1,3 +1,4 @@
+import { t } from "./i18n";
 import { EditorState, EditorSelection, RangeSetBuilder, StateEffect, StateField } from "@codemirror/state";
 import type { Text } from "@codemirror/state";
 import type { Extension } from "@codemirror/state";
@@ -125,60 +126,278 @@ function isDarkMode(): boolean {
   return window.matchMedia("(prefers-color-scheme: dark)").matches;
 }
 
-const MM_PAL_FALLBACK: Record<"dark" | "light", Record<string, string>> = {
+// v2.6.4: Deterministic, scroll-independent MiniMap syntax palette (never scrapes viewport DOM)
+const MM_PAL_THEME: Record<"dark" | "light", Record<string, string>> = {
   dark: {
-    k: "rgba(86,156,214,.9)", s: "rgba(110,192,110,.85)", n: "rgba(220,170,110,.9)",
-    c: "rgba(140,150,165,.48)", h: "rgba(197,146,234,.9)", t: "rgba(78,201,176,.85)",
-    d: "rgba(163,173,186,.62)",
+    k: "#569cd6", // keywords & booleans
+    s: "#ce9178", // strings
+    n: "#b5cea8", // numbers
+    c: "#6a9955", // comments
+    h: "#c586c0", // headings / directives
+    t: "#4ec9b0", // types / tags / JSON keys
+    d: "#9aa5b4", // default code
   },
   light: {
-    k: "rgba(0,103,192,.85)", s: "rgba(10,125,51,.8)", n: "rgba(154,83,0,.85)",
-    c: "rgba(120,130,145,.45)", h: "rgba(139,47,158,.85)", t: "rgba(3,121,124,.8)",
-    d: "rgba(90,100,115,.6)",
+    k: "#005cc5", // keywords & booleans
+    s: "#032f62", // strings
+    n: "#005cc5", // numbers
+    c: "#6a737d", // comments
+    h: "#6f42c1", // headings / directives
+    t: "#22863a", // types / tags / JSON keys
+    d: "#586069", // default code
   },
 };
 
-function classifyNode(name: string): string {
-  const n = name.toLowerCase();
-  if (n.includes("comment")) return "c";
-  if (n.includes("string") || n.includes("regexp")) return "s";
-  if (n.includes("keyword") || n.includes("atom") || n.includes("bool")) return "k";
-  if (n.includes("number") || n.includes("integer")) return "n";
-  if (n.includes("heading") || n.includes("emphasis") || n.includes("strong") || n.includes("link")) return "h";
-  if (n.includes("tag") || n.includes("typename") || n.includes("propertyname") || n.includes("property")) return "t";
-  return "d";
+const MM_KEYWORDS = new Set([
+  "const", "let", "var", "function", "return", "if", "else", "for", "while", "do", "switch", "case", "break", "continue",
+  "class", "extends", "new", "this", "super", "import", "export", "from", "default", "as", "async", "await", "try", "catch", "finally", "throw",
+  "typeof", "instanceof", "in", "of", "void", "delete", "yield", "interface", "type", "enum", "implements", "private", "public", "protected", "readonly",
+  "fn", "pub", "struct", "impl", "trait", "match", "use", "mod", "mut", "ref", "where", "unsafe", "extern", "crate", "self", "Self",
+  "def", "elif", "lambda", "pass", "with", "raise", "assert", "global", "nonlocal", "and", "or", "not", "is",
+  "select", "insert", "into", "update", "set", "values", "create", "table", "drop", "alter", "join", "left", "right", "inner", "outer", "on", "group", "order", "by", "limit", "having", "distinct",
+  "true", "false", "null", "undefined", "none", "nil", "nan", "package", "func", "go", "defer", "chan", "range", "include", "define", "ifdef", "endif", "static", "final", "abstract", "virtual", "override",
+]);
+
+interface MmSpan { start: number; len: number; cls: string; }
+interface MmDocCache {
+  lines: Map<number, MmSpan[]>;
+  blockEndState: Uint8Array; // 0 = normal, 1 = in /* */, 2 = in <!-- -->
+  scannedUpTo: number;
 }
 
-function readLiveThemePalette(view: EditorView): Record<string, string> {
-  const base = { ...MM_PAL_FALLBACK[isDarkMode() ? "dark" : "light"] };
-  try {
-    const contentStyle = getComputedStyle(view.contentDOM);
-    if (contentStyle.color) base.d = contentStyle.color;
-    const rootStyle = getComputedStyle(document.documentElement);
-    const accent = rootStyle.getPropertyValue("--accent").trim();
-    if (accent) base.h = accent;
-    // Sample real rendered CodeMirror syntax tokens from the active document & theme
-    const tree = syntaxTree(view.state);
-    const seen = new Set<string>();
-    const spans = view.contentDOM.querySelectorAll<HTMLElement>("span[class]");
-    for (let i = 0; i < spans.length && seen.size < 6; i++) {
-      const sp = spans[i];
-      if (!sp.textContent || !sp.textContent.trim()) continue;
-      let pos = -1;
-      try { pos = view.posAtDOM(sp); } catch { continue; }
-      if (pos < 0 || pos >= view.state.doc.length) continue;
-      const node = tree.resolveInner(pos, 1);
-      const cls = classifyNode(node.name);
-      if (cls !== "d" && !seen.has(cls)) {
-        const col = getComputedStyle(sp).color;
-        if (col && col !== base.d) {
-          base[cls] = col;
-          seen.add(cls);
+const mmCacheByDoc = new WeakMap<object, MmDocCache>();
+
+function getMmDocCache(doc: EditorView["state"]["doc"]): MmDocCache {
+  let entry = mmCacheByDoc.get(doc as unknown as object);
+  if (!entry) {
+    entry = {
+      lines: new Map(),
+      blockEndState: new Uint8Array(doc.lines + 2),
+      scannedUpTo: 0,
+    };
+    mmCacheByDoc.set(doc as unknown as object, entry);
+  }
+  return entry;
+}
+
+function tokenizeMinimapLine(text: string, inBlock: number): { spans: MmSpan[]; outBlock: number } {
+  const spans: MmSpan[] = [];
+  const len = Math.min(text.length, 200);
+  let i = 0;
+  let state = inBlock;
+
+  const push = (start: number, l: number, cls: string) => {
+    if (l <= 0) return;
+    const prev = spans[spans.length - 1];
+    if (prev && prev.cls === cls && prev.start + prev.len === start) {
+      prev.len += l;
+    } else {
+      spans.push({ start, len: l, cls });
+    }
+  };
+
+  // Skip leading whitespace
+  while (i < len && (text[i] === " " || text[i] === "\t")) i++;
+  if (i >= len) return { spans, outBlock: state };
+
+  // Markdown heading (only when not inside a block comment)
+  if (state === 0 && text[i] === "#") {
+    let h = i;
+    while (h < len && text[h] === "#") h++;
+    if (h - i <= 6 && (h === len || text[h] === " ")) {
+      push(i, len - i, "h");
+      return { spans, outBlock: 0 };
+    }
+  }
+
+  while (i < len) {
+    const ch = text[i];
+
+    // Inside /* ... */ block comment
+    if (state === 1) {
+      const end = text.indexOf("*/", i);
+      if (end < 0 || end >= len) {
+        push(i, len - i, "c");
+        return { spans, outBlock: 1 };
+      }
+      push(i, end + 2 - i, "c");
+      i = end + 2;
+      state = 0;
+      continue;
+    }
+
+    // Inside <!-- ... --> HTML/XML comment
+    if (state === 2) {
+      const end = text.indexOf("-->", i);
+      if (end < 0 || end >= len) {
+        push(i, len - i, "c");
+        return { spans, outBlock: 2 };
+      }
+      push(i, end + 3 - i, "c");
+      i = end + 3;
+      state = 0;
+      continue;
+    }
+
+    if (ch === " " || ch === "\t") { i++; continue; }
+
+    // Line comments: //, --, # (non-heading), ; (ini/asm at line start)
+    if (
+      (ch === "/" && text[i + 1] === "/") ||
+      (ch === "-" && text[i + 1] === "-" && (i === 0 || text[i - 1] === " " || text[i - 1] === "\t")) ||
+      (ch === "#" && (i === 0 || text[i - 1] === " " || text[i - 1] === "\t"))
+    ) {
+      push(i, len - i, "c");
+      return { spans, outBlock: 0 };
+    }
+
+    // Block comment start: /*
+    if (ch === "/" && text[i + 1] === "*") {
+      const end = text.indexOf("*/", i + 2);
+      if (end < 0 || end >= len) {
+        push(i, len - i, "c");
+        return { spans, outBlock: 1 };
+      }
+      push(i, end + 2 - i, "c");
+      i = end + 2;
+      continue;
+    }
+
+    // HTML/XML comment start: <!--
+    if (ch === "<" && text.slice(i, i + 4) === "<!--") {
+      const end = text.indexOf("-->", i + 4);
+      if (end < 0 || end >= len) {
+        push(i, len - i, "c");
+        return { spans, outBlock: 2 };
+      }
+      push(i, end + 3 - i, "c");
+      i = end + 3;
+      continue;
+    }
+
+    // Strings: "...", '...', `...`
+    if (ch === '"' || ch === "'" || ch === "`") {
+      const q = ch;
+      const start = i++;
+      while (i < len) {
+        if (text[i] === "\\") { i += 2; continue; }
+        if (text[i] === q) { i++; break; }
+        i++;
+      }
+      // JSON / YAML quoted key ("key":)
+      let j = i;
+      while (j < len && (text[j] === " " || text[j] === "\t")) j++;
+      const cls = (q === '"' && text[j] === ":") ? "t" : "s";
+      push(start, i - start, cls);
+      continue;
+    }
+
+    // HTML/XML tag: <tag or </tag
+    if (ch === "<" && (/[A-Za-z!?/]/.test(text[i + 1] || ""))) {
+      const start = i++;
+      if (text[i] === "/" || text[i] === "!" || text[i] === "?") i++;
+      while (i < len && /[A-Za-z0-9_:-]/.test(text[i])) i++;
+      push(start, i - start, "t");
+      continue;
+    }
+
+    // Numbers (hex or decimal)
+    if (/[0-9]/.test(ch)) {
+      const start = i;
+      if (ch === "0" && (text[i + 1] === "x" || text[i + 1] === "X")) {
+        i += 2;
+        while (i < len && /[0-9a-fA-F_]/.test(text[i])) i++;
+      } else {
+        while (i < len && /[0-9._]/.test(text[i])) i++;
+      }
+      push(start, i - start, "n");
+      continue;
+    }
+
+    // Identifiers / Keywords / Types / Properties
+    if (/[A-Za-z_$@]/.test(ch)) {
+      const start = i;
+      while (i < len && /[A-Za-z0-9_$-]/.test(text[i])) i++;
+      const word = text.slice(start, i);
+      let j = i;
+      while (j < len && (text[j] === " " || text[j] === "\t")) j++;
+      let cls = "d";
+      if (ch === "@") cls = "h";
+      else if (MM_KEYWORDS.has(word) || MM_KEYWORDS.has(word.toLowerCase())) cls = "k";
+      else if (text[j] === ":" && text[j + 1] !== ":") cls = "t"; // YAML/CSS/JS property
+      else if (/^[A-Z][A-Za-z0-9_]*$/.test(word) && word.length > 1) cls = "t"; // TypeName
+      push(start, i - start, cls);
+      continue;
+    }
+
+    // Punctuation / Operators
+    const start = i;
+    while (i < len && !/[\sA-Za-z0-9_$@"'\`</#-]/.test(text[i])) i++;
+    if (i === start) i++;
+    push(start, i - start, "d");
+  }
+
+  return { spans, outBlock: state };
+}
+
+function getCachedLineSpans(doc: EditorView["state"]["doc"], ln: number): MmSpan[] {
+  const cache = getMmDocCache(doc);
+  // Ensure block-comment state is deterministically scanned up to ln
+  if (cache.scannedUpTo < ln) {
+    let st = cache.scannedUpTo > 0 ? cache.blockEndState[cache.scannedUpTo] : 0;
+    const target = Math.min(doc.lines, Math.max(ln, cache.scannedUpTo + 256));
+    for (let l = cache.scannedUpTo + 1; l <= target; l++) {
+      const txt = doc.line(l).text;
+      // Fast block-comment state scan when we don't need full spans yet
+      if (l >= ln - 120 && l <= ln + 120) {
+        const res = tokenizeMinimapLine(txt, st);
+        cache.lines.set(l, res.spans);
+        st = res.outBlock;
+      } else {
+        let i = 0;
+        const n = Math.min(txt.length, 200);
+        while (i < n) {
+          if (st === 1) {
+            const end = txt.indexOf("*/", i);
+            if (end < 0 || end >= n) break;
+            i = end + 2; st = 0;
+          } else if (st === 2) {
+            const end = txt.indexOf("-->", i);
+            if (end < 0 || end >= n) break;
+            i = end + 3; st = 0;
+          } else {
+            const c = txt[i];
+            if (c === "/" && txt[i + 1] === "/") break;
+            if (c === "/" && txt[i + 1] === "*") { st = 1; i += 2; }
+            else if (c === "<" && txt.slice(i, i + 4) === "<!--") { st = 2; i += 4; }
+            else if (c === '"' || c === "'" || c === "`") {
+              const q = c; i++;
+              while (i < n) { if (txt[i] === "\\") { i += 2; continue; } if (txt[i] === q) { i++; break; } i++; }
+            } else { i++; }
+          }
         }
       }
+      cache.blockEndState[l] = st;
     }
-  } catch { /* fallback to theme palette */ }
-  return base;
+    cache.scannedUpTo = target;
+  }
+  let spans = cache.lines.get(ln);
+  if (!spans) {
+    const inBlock = ln > 1 ? cache.blockEndState[ln - 1] : 0;
+    spans = tokenizeMinimapLine(doc.line(ln).text, inBlock).spans;
+    cache.lines.set(ln, spans);
+  }
+  return spans;
+}
+
+function getDeterministicPalette(): Record<string, string> {
+  const dark = isDarkMode();
+  const pal = { ...MM_PAL_THEME[dark ? "dark" : "light"] };
+  try {
+    const accent = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim();
+    if (accent) pal.h = accent;
+  } catch { /* ignore */ }
+  return pal;
 }
 
 export interface MinimapOpts {
@@ -205,7 +424,7 @@ export function attachMinimap(view: EditorView, host: HTMLElement, opts?: Minima
   let lastThemeSig = "";
   let useSyntaxColors = true;
   let ctxMenu: HTMLDivElement | null = null;
-  const baseFg = () => getComputedStyle(view.contentDOM).color || MM_PAL_FALLBACK[isDarkMode() ? "dark" : "light"].d;
+  const baseFg = () => getComputedStyle(view.contentDOM).color || MM_PAL_THEME[isDarkMode() ? "dark" : "light"].d;
   const closeCtxMenu = () => { if (ctxMenu) { ctxMenu.remove(); ctxMenu = null; } };
   const onDocPointerDown = (e: PointerEvent) => {
     if (ctxMenu && !ctxMenu.contains(e.target as Node)) closeCtxMenu();
@@ -220,13 +439,14 @@ export function attachMinimap(view: EditorView, host: HTMLElement, opts?: Minima
     const m = document.createElement("div");
     m.className = "mm-ctx-menu";
     m.innerHTML = `
-      <button type="button" class="mm-ctx-item" data-act="syntax">${useSyntaxColors ? "✓ " : "  "}Syntax Colors</button>
-      <div class="mm-ctx-sep"></div>
-      <button type="button" class="mm-ctx-item" data-act="hide">Hide Minimap</button>
+      <button type="button" data-act="syntax">${useSyntaxColors ? "✓ " : "  "}${t("Syntax colors")}</button>
+      <button type="button" data-act="hide">${t("Hide minimap")}</button>
     `;
     document.body.appendChild(m);
-    const x = Math.min(e.clientX, window.innerWidth - 170);
-    const y = Math.min(e.clientY, window.innerHeight - 90);
+    const mw = m.offsetWidth || 160;
+    const mh = m.offsetHeight || 68;
+    const x = Math.min(e.clientX, window.innerWidth - mw - 6);
+    const y = Math.min(e.clientY, window.innerHeight - mh - 6);
     m.style.left = `${Math.max(6, x)}px`;
     m.style.top = `${Math.max(6, y)}px`;
     m.querySelector('[data-act="syntax"]')!.addEventListener("click", () => {
@@ -279,9 +499,10 @@ export function attachMinimap(view: EditorView, host: HTMLElement, opts?: Minima
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, W, m.h);
 
-    const pal = useSyntaxColors ? readLiveThemePalette(view) : { k: baseFg(), s: baseFg(), n: baseFg(), c: baseFg(), h: baseFg(), t: baseFg(), d: baseFg() };
-    const state = view.state;
-    const tree = syntaxTree(state);
+    const pal = useSyntaxColors
+      ? getDeterministicPalette()
+      : { k: baseFg(), s: baseFg(), n: baseFg(), c: baseFg(), h: baseFg(), t: baseFg(), d: baseFg() };
+    const doc = view.state.doc;
     const charW = (W - 8) / 92;
 
     const firstLine = Math.max(1, Math.floor(m.mmScroll / LINE_H) + 1);
@@ -290,38 +511,14 @@ export function attachMinimap(view: EditorView, host: HTMLElement, opts?: Minima
     for (let ln = firstLine; ln <= lastLine; ln++) {
       const y = (ln - 1) * LINE_H - m.mmScroll;
       if (y + LINE_H < 0 || y > m.h) continue;
-      const line = state.doc.line(ln);
-      if (!line.text.trim()) continue;
-      const lead = line.text.length - line.text.trimStart().length;
-      const x0 = 4 + Math.min(36, lead) * charW;
-      let x = x0;
-      let drew = false;
-      const lim = Math.min(line.to, line.from + 200);
-      tree.iterate({
-        from: line.from,
-        to: lim,
-        enter: node => {
-          if (node.node.firstChild) return;
-          const len = node.to - node.from;
-          if (len <= 0 || len > 400) return;
-          const text = state.sliceDoc(node.from, Math.min(node.to, lim));
-          if (!text.trim()) { x += len * charW; return; }
-          drew = true;
-          const avail = W - 4 - x;
-          if (avail > 0) {
-            ctx.fillStyle = pal[classifyNode(node.name)];
-            ctx.fillRect(x, y, Math.min(Math.max(1, len * charW), avail), 2);
-          }
-          x += len * charW;
-        },
-      });
-      if (!drew) {
-        const content = line.text.trimEnd().length - lead;
-        const avail = W - 4 - x0;
-        if (content > 0 && avail > 0) {
-          ctx.fillStyle = pal.d;
-          ctx.fillRect(x0, y, Math.min(Math.max(1, content * charW), avail), 2);
-        }
+      const spans = getCachedLineSpans(doc, ln);
+      for (let si = 0; si < spans.length; si++) {
+        const sp = spans[si];
+        const x = 4 + Math.min(92, sp.start) * charW;
+        const avail = W - 4 - x;
+        if (avail <= 0) break;
+        ctx.fillStyle = pal[sp.cls] || pal.d;
+        ctx.fillRect(x, y, Math.min(Math.max(1.2, sp.len * charW), avail), 2);
       }
     }
     lastMmScroll = m.mmScroll;

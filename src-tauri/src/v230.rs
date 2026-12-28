@@ -94,6 +94,90 @@ struct PluginsStateFile {
     enabled: HashMap<String, bool>,
     #[serde(default)]
     hidden_bundled: HashSet<String>,
+    #[serde(default)]
+    last_installer_sync: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct InstallerSelectionManifest {
+    #[serde(default)]
+    version: String,
+    #[serde(default)]
+    stamp: String,
+    #[serde(default)]
+    selected: Vec<String>,
+    #[serde(default)]
+    deselected: Vec<String>,
+}
+
+const OFFICIAL_PLUGIN_IDS: &[&str] = &[
+    "regex-lab",
+    "format-converter",
+    "csv-tools",
+    "text-toolbox",
+    "markdown-toc",
+    "hex-templates",
+    "office-studio",
+    "pdf-studio",
+    "local-ocr",
+    "sqlite-browser",
+    "archive-inspector",
+    "http-scratchpad",
+];
+
+fn is_official_plugin_id(id: &str) -> bool {
+    OFFICIAL_PLUGIN_IDS.contains(&id)
+}
+
+pub fn sync_installer_selection_if_needed(app_dir: &Path, bundled_dir: Option<&Path>) {
+    let Some(bdir) = bundled_dir else { return; };
+    let sel_path = bdir.join(".installer-selection.json");
+    let Ok(raw) = fs::read_to_string(&sel_path) else { return; };
+    let Ok(sel) = serde_json::from_str::<InstallerSelectionManifest>(&raw) else { return; };
+    let sync_key = format!("{}@{}", sel.version.trim(), sel.stamp.trim());
+    if sync_key == "@" {
+        return;
+    }
+    let mut st = load_state(app_dir);
+    if st.last_installer_sync.as_deref() == Some(sync_key.as_str()) {
+        return;
+    }
+
+    let udir = user_plugins_dir(app_dir);
+    for id in &sel.deselected {
+        if !is_valid_plugin_id(id) || !is_official_plugin_id(id) {
+            continue;
+        }
+        let up = udir.join(id);
+        if up.exists() {
+            let _ = fs::remove_dir_all(&up);
+        }
+        st.enabled.remove(id);
+        st.hidden_bundled.remove(id);
+    }
+
+    for id in &sel.selected {
+        if !is_valid_plugin_id(id) || !is_official_plugin_id(id) {
+            continue;
+        }
+        st.hidden_bundled.remove(id);
+        st.enabled.insert(id.clone(), true);
+        // Remove stale older/same-version user copy so freshly installed bundled copy is active
+        let up = udir.join(id);
+        let bp = bdir.join(id);
+        if up.exists() && bp.join("manifest.json").is_file() {
+            let uver = read_manifest_version(&up);
+            let bver = read_manifest_version(&bp);
+            if let (Some(uv), Some(bv)) = (uver, bver) {
+                if !semver_gt(&uv, &bv) {
+                    let _ = fs::remove_dir_all(&up);
+                }
+            }
+        }
+    }
+
+    st.last_installer_sync = Some(sync_key);
+    let _ = save_state(app_dir, &st);
 }
 
 #[derive(Debug, Deserialize)]
@@ -290,6 +374,7 @@ fn read_manifest_version(dir: &Path) -> Option<String> {
 }
 
 pub fn list_installed_for(app_dir: &Path, bundled_dir: Option<&Path>) -> Vec<InstalledPluginInfo> {
+    sync_installer_selection_if_needed(app_dir, bundled_dir);
     let st = load_state(app_dir);
     let mut map: HashMap<String, InstalledPluginInfo> = HashMap::new();
     if let Some(bdir) = bundled_dir {
@@ -1155,6 +1240,47 @@ pub fn snip_take_result() -> Result<Option<String>, String> {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn installer_selection_sync_removes_deselected_and_keeps_third_party() {
+        let base = std::env::temp_dir().join(format!("hexpad_sync_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let app = base.join("appdata");
+        let bundled = base.join("bundled");
+        fs::create_dir_all(app.join("plugins/pdf-studio")).unwrap();
+        fs::create_dir_all(app.join("plugins/custom-user-plugin")).unwrap();
+        fs::create_dir_all(bundled.join("regex-lab")).unwrap();
+
+        let mk_manifest = |id: &str, ver: &str| {
+            format!(r#"{{"id":"{id}","name":"{id}","version":"{ver}","kind":"js","mode":"dock","entry":"plugin.js"}}"#)
+        };
+        fs::write(app.join("plugins/pdf-studio/manifest.json"), mk_manifest("pdf-studio", "2.6.3")).unwrap();
+        fs::write(app.join("plugins/pdf-studio/plugin.js"), "").unwrap();
+        fs::write(app.join("plugins/custom-user-plugin/manifest.json"), mk_manifest("custom-user-plugin", "1.0.0")).unwrap();
+        fs::write(app.join("plugins/custom-user-plugin/plugin.js"), "").unwrap();
+        fs::write(bundled.join("regex-lab/manifest.json"), mk_manifest("regex-lab", "2.6.4")).unwrap();
+        fs::write(bundled.join("regex-lab/plugin.js"), "").unwrap();
+        fs::write(
+            bundled.join(".installer-selection.json"),
+            r#"{"version":"2.6.4","stamp":"123456","selected":["regex-lab"],"deselected":["pdf-studio"]}"#,
+        ).unwrap();
+
+        let list = list_installed_for(&app, Some(&bundled));
+        let ids: Vec<&str> = list.iter().map(|p| p.id.as_str()).collect();
+        assert!(ids.contains(&"regex-lab"));
+        assert!(ids.contains(&"custom-user-plugin"));
+        assert!(!ids.contains(&"pdf-studio"));
+        assert!(!app.join("plugins/pdf-studio").exists());
+
+        // Subsequent in-app install of pdf-studio must NOT be wiped by same installer stamp
+        fs::create_dir_all(app.join("plugins/pdf-studio")).unwrap();
+        fs::write(app.join("plugins/pdf-studio/manifest.json"), mk_manifest("pdf-studio", "2.6.4")).unwrap();
+        fs::write(app.join("plugins/pdf-studio/plugin.js"), "").unwrap();
+        let list2 = list_installed_for(&app, Some(&bundled));
+        assert!(list2.iter().any(|p| p.id == "pdf-studio"));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
     use super::*;
 
     fn mk_tmp(tag: &str) -> PathBuf {
