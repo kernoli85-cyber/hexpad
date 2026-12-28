@@ -53,6 +53,7 @@ import {
 import {
   initV220, getRegisteredView,
   tryHandlePluginFile, notifyDockActiveDocChanged, getPluginContextMenuItems,
+  isDockPanelActiveVisible, isDockPanelOpen, openDockPanel, closeDockPanel,
 } from "./v220";
 import {
   initV230, openPluginManager, getActivePluginMenuEntries, getPluginMenuItems, getPluginToolbarButtons, setOnPluginsChanged, v230PaletteItems,
@@ -109,7 +110,6 @@ interface FilePayload {
   hex: string; hexLen: number; hexTotal: number;
 }
 interface HexChunk { base64: string; len: number; offset: number; totalSize: number }
-interface SaveResult { path: string; name: string; size: number }
 interface AppSettings {
   theme: string; defaultZoom: number; tabSize: number; wordWrap: boolean; showStatusbar: boolean;
   recentFiles: string[]; language: string; mica: boolean; tray: boolean;
@@ -252,6 +252,7 @@ const ENC_LABEL: Record<string, string> = {
   "utf-8": "UTF-8", "utf-8-bom": "UTF-8 BOM",
   "utf-16le": "UTF-16 LE", "utf-16be": "UTF-16 BE",
   "windows-1252": "ANSI (Windows-1252)",
+  "iso-8859-1": "ISO-8859-1",
 };
 
 const b64ToBytes = (b64: string) => Uint8Array.from(atob(b64), c => c.charCodeAt(0));
@@ -1499,11 +1500,17 @@ function setZoom(doc: Doc, z: number) {
     effects: doc.compFont.reconfigure(EditorView.theme({ "&": { fontSize: `${13 * doc.zoom}px` } })),
   });
   doc.richEl.style.fontSize = `${14 * doc.zoom}px`;
-  doc.richEl.addEventListener("contextmenu", e => {
-    e.preventDefault();
-    openEditorContextMenu(doc, e.clientX, e.clientY);
-  });
+  applyHexZoom(doc);
   updateStatus();
+}
+
+/* v2.6.3: hex view follows the document zoom (font size, row height, spacing) */
+function applyHexZoom(doc: Doc) {
+  if (!doc.hexPane) return;
+  const z = doc.zoom || 1;
+  doc.hexPane.style.setProperty("--hex-zoom", String(z));
+  doc.hex.rowH = Math.max(10, Math.round(20 * z));
+  if (doc.showHex) scheduleHexRender(doc);
 }
 function zoomBy(f: number) { const d = activeDoc(); if (d) setZoom(d, d.zoom * f); }
 
@@ -1520,6 +1527,8 @@ function attachDivider(handle: HTMLElement, rightEl: HTMLElement, onWidth?: (w: 
     const move = (ev: PointerEvent) => {
       const w = clamp(startW + (startX - ev.clientX), 160, maxW);
       rightEl.style.flex = `0 0 ${w}px`;
+      rightEl.style.width = `${w}px`;
+      rightEl.dataset.userSized = "1";
       onWidth?.(w);
     };
     const up = () => {
@@ -1939,6 +1948,25 @@ function updateHexCursorBar(doc: Doc) {
   if (doc.hexInspector) renderHexValueInspector(doc.hexInspector, off => hexGetByte(doc, off), h.sel, h.total);
 }
 
+
+/* v2.6.3: size the split hex pane to the rendered hex row (rows are absolutely
+   positioned, so they cannot size the pane themselves). Manual divider drags win. */
+function fitHexPaneToContent(doc: Doc) {
+  const pane = doc.hexPane;
+  if (!pane || pane.classList.contains("hidden")) return;
+  if (pane.dataset.userSized === "1") return;
+  if (doc.root.classList.contains("hex-only")) { pane.style.width = ""; pane.style.flex = ""; return; }
+  const row = pane.querySelector(".hex-row") as HTMLElement | null;
+  if (!row) return;
+  const sb = doc.hexSb ? doc.hexSb.getBoundingClientRect().width : 10;
+  const w = Math.ceil(row.getBoundingClientRect().width + sb + 2);
+  if (w < 120) return;
+  const cur = pane.getBoundingClientRect().width;
+  if (Math.abs(cur - w) > 1) {
+    pane.style.flex = `0 0 ${w}px`;
+    pane.style.width = `${w}px`;
+  }
+}
 function renderHexVirtual(doc: Doc) {
   const h = doc.hex;
   const body = doc.hexBody;
@@ -2005,6 +2033,7 @@ function renderHexVirtual(doc: Doc) {
   }
   rowsEl.innerHTML = parts.join("");
   rowsEl.style.transform = `translateY(${-(h.vscroll - firstRow * h.rowH)}px)`;
+  fitHexPaneToContent(doc);
   if (doc.hexStat) doc.hexStat.textContent = humanBytes(h.total);
   updateHexSb(doc);
   updateHexCursorBar(doc);
@@ -3321,6 +3350,7 @@ function setViewMode(doc: Doc, mode: ViewMode) {
     doc.formatBar.classList.remove("hidden");
     doc.richEl.dir = doc.textDir;
     doc.richEl.style.direction = doc.textDir;
+    doc.richEl.style.unicodeBidi = doc.textDir === "rtl" ? "bidi-override" : "normal";
     doc.richEl.style.textAlign = doc.textDir === "rtl" ? "right" : "";
     doc.richEl.classList.toggle("hexpad-rtl", doc.textDir === "rtl");
     doc.richEl.classList.remove("hidden");
@@ -3366,6 +3396,7 @@ function setDocTextDir(doc: Doc, dir: "ltr" | "rtl") {
     effects: doc.compDir.reconfigure([
       EditorView.editorAttributes.of({ dir }),
       EditorView.contentAttributes.of({ dir }),
+      EditorView.contentAttributes.of({ style: dir === "rtl" ? "unicode-bidi: bidi-override" : "unicode-bidi: normal" }),
     ]),
   });
   doc.editor.dom.setAttribute("dir", dir);
@@ -3373,6 +3404,7 @@ function setDocTextDir(doc: Doc, dir: "ltr" | "rtl") {
   if (doc.richEl) {
     doc.richEl.dir = dir;
     doc.richEl.style.direction = dir;
+    doc.richEl.style.unicodeBidi = dir === "rtl" ? "bidi-override" : "normal";
     doc.richEl.style.textAlign = dir === "rtl" ? "right" : "";
     doc.richEl.classList.toggle("hexpad-rtl", dir === "rtl");
   }
@@ -3405,6 +3437,14 @@ function openEditorContextMenu(doc: Doc, clientX: number, clientY: number) {
           action: () => setDocTextDir(doc, "rtl"),
         },
       ],
+    },
+    { sep: true },
+    {
+      id: "ctx.minimap",
+      label: t("Minimap"),
+      accel: accelOf("view.minimap") ?? undefined,
+      checked: () => settings.minimap,
+      action: () => { settings.minimap = !settings.minimap; applySettingsLive(); persistSettings(); },
     },
   ];
   const dd = buildDropdownEl(entries);
@@ -3715,6 +3755,9 @@ function createDoc(p?: FilePayload, opts?: { id?: number; group?: number; scratc
     <button type="button" class="hx-cp-hex" title="Copy selection as Hex">Copy Hex</button>
     <button type="button" class="hx-cp-asc" title="Copy selection as ASCII">Copy ASCII</button>
     <button type="button" class="hx-cp-c" title="Copy selection as C-Array">C-Array</button>
+    <span class="hx-sep"></span>
+    <button type="button" class="hx-zoom-out" title="${esc(t("Zoom Out"))}">−</button>
+    <button type="button" class="hx-zoom-in" title="${esc(t("Zoom In"))}">+</button>
   `;
   doc.hexUndoBtn = hexV2Bar.querySelector(".hx-undo") as HTMLButtonElement;
   doc.hexRedoBtn = hexV2Bar.querySelector(".hx-redo") as HTMLButtonElement;
@@ -3817,8 +3860,11 @@ function createDoc(p?: FilePayload, opts?: { id?: number; group?: number; scratc
   hexV2Bar.querySelector(".hx-cp-hex")!.addEventListener("click", () => copyHexSelection("hex"));
   hexV2Bar.querySelector(".hx-cp-asc")!.addEventListener("click", () => copyHexSelection("ascii"));
   hexV2Bar.querySelector(".hx-cp-c")!.addEventListener("click", () => copyHexSelection("c"));
+  hexV2Bar.querySelector(".hx-zoom-out")!.addEventListener("click", () => setZoom(doc, doc.zoom / 1.1));
+  hexV2Bar.querySelector(".hx-zoom-in")!.addEventListener("click", () => setZoom(doc, doc.zoom * 1.1));
 
   doc.hexPane.append(hexHead, hexV2Bar, doc.hexNotice, structPanel, scrollArea, doc.hexInspector, doc.hexCursorBar);
+  applyHexZoom(doc);
 
   /* Synchronized scrolling: CodeMirror scroller -> Hex pane */
   const cmScroller = doc.editor.dom.querySelector(".cm-scroller") as HTMLElement | null;
@@ -3846,6 +3892,10 @@ function createDoc(p?: FilePayload, opts?: { id?: number; group?: number; scratc
 
   /* rich view events (v2.6.2: coupled live Dual-Hex edit + selection sync) */
   let richHexTimer: ReturnType<typeof setTimeout> | null = null;
+  doc.richEl.addEventListener("contextmenu", e => {
+    e.preventDefault();
+    openEditorContextMenu(doc, e.clientX, e.clientY);
+  });
   doc.richEl.addEventListener("input", () => {
     doc.richTouched = true;
     markDirty(doc);
@@ -3879,6 +3929,11 @@ function createDoc(p?: FilePayload, opts?: { id?: number; group?: number; scratc
 
   /* hex events */
   doc.hexBody.addEventListener("wheel", e => {
+    if (e.ctrlKey) {
+      e.preventDefault();
+      setZoom(doc, doc.zoom * (e.deltaY < 0 ? 1.1 : 1 / 1.1));
+      return;
+    }
     if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
     e.preventDefault();
     const h = doc.hex;
@@ -4291,18 +4346,100 @@ async function saveActiveAs() {
     });
     if (!ok) return;
   }
+  const choice = await showSaveAsDialog(doc);
+  if (!choice) return;
   try {
-    const res = await invoke<SaveResult | null>("save_file_as", {
-      req: { suggestedName: doc.name, text: getText(doc), encoding: doc.encoding, eol: doc.eol },
-    });
-    if (res) {
-      doc.name = res.name;
-      await persist(doc, res.path);
-    }
+    doc.encoding = choice.encoding;
+    doc.eol = choice.eol;
+    const name = choice.path.split(/[\\/]/).pop();
+    if (name) doc.name = name;
+    await persist(doc, choice.path);
+    doc.dirty = false;
+    renderTabs();
+    updateStatus();
   } catch (e) {
     console.error(e);
     await invoke("show_info", { title: t("HexPad — save failed"), message: String(e) }).catch(() => {});
   }
+}
+
+interface SaveAsChoice { path: string; encoding: string; eol: string }
+
+const SAVE_AS_ENCODINGS: [string, string][] = [
+  ["utf-8", "UTF-8"],
+  ["utf-8-bom", "UTF-8 mit BOM"],
+  ["utf-16le", "UTF-16 LE"],
+  ["utf-16be", "UTF-16 BE"],
+  ["windows-1252", "Windows-1252"],
+  ["iso-8859-1", "ISO-8859-1 / Latin-1"],
+];
+
+/** v2.6.3: HexPad "Save As" dialog with path, encoding and line-ending selection. */
+function showSaveAsDialog(doc: Doc): Promise<SaveAsChoice | null> {
+  return new Promise(resolve => {
+    document.getElementById("saveas-backdrop")?.remove();
+    const backdrop = document.createElement("div");
+    backdrop.id = "saveas-backdrop";
+    backdrop.className = "modal-backdrop";
+    const encOpts = SAVE_AS_ENCODINGS.map(([id, label]) =>
+      `<option value="${id}"${id === doc.encoding ? " selected" : ""}>${id === "utf-8-bom" ? esc(t("UTF-8 with BOM")) : esc(label)}</option>`).join("");
+    const eol = (doc.eol || "LF").toUpperCase();
+    const eolOpts = ["CRLF", "LF", "CR"].map(e => `<option value="${e}"${e === eol ? " selected" : ""}>${e}</option>`).join("");
+    backdrop.innerHTML = `
+      <div class="modal saveas-modal" role="dialog" aria-modal="true" aria-label="${esc(t("Save As…"))}">
+        <h2>${esc(t("Save As…"))}</h2>
+        <label class="saveas-row"><span>${esc(t("File path"))}</span>
+          <span class="saveas-path">
+            <input type="text" class="saveas-path-in" spellcheck="false" value="${esc(doc.path ?? doc.name)}" />
+            <button type="button" class="saveas-browse">${esc(t("Browse…"))}</button>
+          </span>
+        </label>
+        <div class="saveas-grid">
+          <label class="saveas-row"><span>${esc(t("Encoding"))}</span><select class="saveas-enc">${encOpts}</select></label>
+          <label class="saveas-row"><span>${esc(t("Line Endings (EOL)"))}</span><select class="saveas-eol">${eolOpts}</select></label>
+        </div>
+        <div class="saveas-actions">
+          <button type="button" class="saveas-cancel">${esc(t("Cancel"))}</button>
+          <button type="button" class="saveas-ok primary">${esc(t("Save"))}</button>
+        </div>
+      </div>`;
+    document.body.appendChild(backdrop);
+    const pathIn = backdrop.querySelector(".saveas-path-in") as HTMLInputElement;
+    const encSel = backdrop.querySelector(".saveas-enc") as HTMLSelectElement;
+    const eolSel = backdrop.querySelector(".saveas-eol") as HTMLSelectElement;
+    const done = (v: SaveAsChoice | null) => {
+      window.removeEventListener("keydown", onKey, true);
+      backdrop.remove();
+      resolve(v);
+    };
+    const submit = () => {
+      const p = pathIn.value.trim();
+      if (!p) { pathIn.focus(); return; }
+      done({ path: p, encoding: encSel.value, eol: eolSel.value });
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); done(null); }
+      else if (e.key === "Enter" && (e.target as HTMLElement).tagName !== "BUTTON") { e.preventDefault(); submit(); }
+    };
+    window.addEventListener("keydown", onKey, true);
+    (backdrop.querySelector(".saveas-browse") as HTMLButtonElement).addEventListener("click", async () => {
+      try {
+        const cur = pathIn.value.trim();
+        const picked = await invoke<string | null>("plugin_file_dialog", {
+          title: t("Save As…"),
+          filters: [],
+          save: true,
+          defaultName: cur.split(/[\\/]/).pop() || doc.name,
+        });
+        if (picked) pathIn.value = picked;
+      } catch (e) { console.error("HexPad save-as browse failed:", e); }
+    });
+    (backdrop.querySelector(".saveas-cancel") as HTMLButtonElement).addEventListener("click", () => done(null));
+    (backdrop.querySelector(".saveas-ok") as HTMLButtonElement).addEventListener("click", submit);
+    backdrop.addEventListener("mousedown", e => { if (e.target === backdrop) done(null); });
+    pathIn.focus();
+    pathIn.select();
+  });
 }
 
 async function exportHtml() {
@@ -5289,10 +5426,43 @@ function renderPluginToolbarSlot() {
     b.title = bdef.title;
     b.setAttribute("aria-label", bdef.title);
     b.innerHTML = bdef.iconSvg;
-    b.addEventListener("click", () => bdef.onClick());
+    // v2.6.3: toolbar buttons that open a dock panel toggle it — a second click on the
+    // button of the active, visible dock tab closes the panel again.
+    b.addEventListener("click", () => {
+      const dockId = dockIdForToolbarButton(bdef.id, bdef.pluginId);
+      if (dockId && isDockPanelActiveVisible(dockId)) {
+        closeDockPanel(dockId);
+        return;
+      }
+      if (dockId && isDockPanelOpen(dockId)) {
+        openDockPanel(dockId);
+        return;
+      }
+      bdef.onClick();
+      syncDockToolbarActive();
+    });
     slot.appendChild(b);
   }
 }
+
+const TOOLBAR_DOCK_ALIASES: Record<string, string> = {};
+function dockIdForToolbarButton(btnId: string, pluginId: string): string | null {
+  for (const cand of [btnId, TOOLBAR_DOCK_ALIASES[btnId], pluginId]) {
+    if (cand && (isDockPanelOpen(cand) || isDockPanelActiveVisible(cand))) return cand;
+  }
+  // not open yet: assume the button id (or plugin id) is the dock id; harmless if not a dock
+  return btnId || pluginId || null;
+}
+function syncDockToolbarActive() {
+  document.querySelectorAll<HTMLElement>("#plugin-toolbar-slot [data-plugin-btn]").forEach(b => {
+    const id = b.getAttribute("data-plugin-btn") || "";
+    const pid = b.getAttribute("data-plugin-id") || "";
+    const active = isDockPanelActiveVisible(id) || isDockPanelActiveVisible(pid);
+    b.classList.toggle("dock-active", active);
+    b.setAttribute("aria-pressed", active ? "true" : "false");
+  });
+}
+window.addEventListener("hexpad-dock-changed", () => syncDockToolbarActive());
 
 /* ---------- shortcut registry ---------- */
 

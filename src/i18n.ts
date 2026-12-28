@@ -551,6 +551,9 @@ const DE: Record<string, string> = {
   "e.g. fn, log, sig": "z. B. fn, log, sig",
   "■ Stop Recording": "■ Aufnahme stoppen",
   "● Start Recording": "● Aufnahme starten",
+  // v2.6.3 Save As dialog
+  "File path": "Dateipfad",
+  "UTF-8 with BOM": "UTF-8 mit BOM",
 };
 
 const FR: Record<string, string> = {
@@ -765,7 +768,13 @@ const FR: Record<string, string> = {
   "Link": "Lien",
   "Image": "Image",
   "Table": "Tableau",
-  "Horizontal rule": "Ligne horizontale"
+  "Horizontal rule": "Ligne horizontale",
+  // v2.6.3 Save As dialog
+  "File path": "Chemin du fichier",
+  "UTF-8 with BOM": "UTF-8 avec BOM",
+  "Browse…": "Parcourir…",
+  "Encoding": "Encodage",
+  "Line Endings (EOL)": "Fins de ligne (EOL)",
 };
 
 const ES: Record<string, string> = {
@@ -980,7 +989,13 @@ const ES: Record<string, string> = {
   "Link": "Enlace",
   "Image": "Imagen",
   "Table": "Tabla",
-  "Horizontal rule": "Línea horizontal"
+  "Horizontal rule": "Línea horizontal",
+  // v2.6.3 Save As dialog
+  "File path": "Ruta del archivo",
+  "UTF-8 with BOM": "UTF-8 con BOM",
+  "Browse…": "Examinar…",
+  "Encoding": "Codificación",
+  "Line Endings (EOL)": "Finales de línea (EOL)",
 };
 
 const IT: Record<string, string> = {
@@ -1195,7 +1210,13 @@ const IT: Record<string, string> = {
   "Link": "Collegamento",
   "Image": "Immagine",
   "Table": "Tabella",
-  "Horizontal rule": "Linea orizzontale"
+  "Horizontal rule": "Linea orizzontale",
+  // v2.6.3 Save As dialog
+  "File path": "Percorso file",
+  "UTF-8 with BOM": "UTF-8 con BOM",
+  "Browse…": "Sfoglia…",
+  "Encoding": "Codifica",
+  "Line Endings (EOL)": "Fine riga (EOL)",
 };
 
 const PL: Record<string, string> = {
@@ -1410,7 +1431,13 @@ const PL: Record<string, string> = {
   "Link": "Link",
   "Image": "Obraz",
   "Table": "Tabela",
-  "Horizontal rule": "Linia pozioma"
+  "Horizontal rule": "Linia pozioma",
+  // v2.6.3 Save As dialog
+  "File path": "Ścieżka pliku",
+  "UTF-8 with BOM": "UTF-8 z BOM",
+  "Browse…": "Przeglądaj…",
+  "Encoding": "Kodowanie",
+  "Line Endings (EOL)": "Znaki końca wiersza (EOL)",
 };
 
 const NL: Record<string, string> = {
@@ -1625,7 +1652,13 @@ const NL: Record<string, string> = {
   "Link": "Link",
   "Image": "Afbeelding",
   "Table": "Tabel",
-  "Horizontal rule": "Horizontale lijn"
+  "Horizontal rule": "Horizontale lijn",
+  // v2.6.3 Save As dialog
+  "File path": "Bestandspad",
+  "UTF-8 with BOM": "UTF-8 met BOM",
+  "Browse…": "Bladeren…",
+  "Encoding": "Codering",
+  "Line Endings (EOL)": "Regeleinden (EOL)",
 };
 
 const RU: Record<string, string> = {
@@ -1773,7 +1806,13 @@ const RU: Record<string, string> = {
   "Live-Diff ON": "Live-Diff ВКЛ",
   "Live-Diff OFF": "Live-Diff ВЫКЛ",
   "Macro recording started": "Запись макроса начата",
-  "Macro recording stopped": "Запись макроса остановлена"
+  "Macro recording stopped": "Запись макроса остановлена",
+  // v2.6.3 Save As dialog
+  "File path": "Путь к файлу",
+  "UTF-8 with BOM": "UTF-8 с BOM",
+  "Browse…": "Обзор…",
+  "Encoding": "Кодировка",
+  "Line Endings (EOL)": "Концы строк (EOL)",
 };
 
 const ZH: Record<string, string> = {
@@ -1921,7 +1960,13 @@ const ZH: Record<string, string> = {
   "Live-Diff ON": "实时差异已开启",
   "Live-Diff OFF": "实时差异已关闭",
   "Macro recording started": "开始录制宏",
-  "Macro recording stopped": "停止录制宏"
+  "Macro recording stopped": "停止录制宏",
+  // v2.6.3 Save As dialog
+  "File path": "文件路径",
+  "UTF-8 with BOM": "UTF-8 带 BOM",
+  "Browse…": "浏览…",
+  "Encoding": "编码",
+  "Line Endings (EOL)": "行尾 (EOL)",
 };
 
 const JA: Record<string, string> = {
@@ -2069,7 +2114,13 @@ const JA: Record<string, string> = {
   "Live-Diff ON": "ライブ差分 ON",
   "Live-Diff OFF": "ライブ差分 OFF",
   "Macro recording started": "マクロ記録を開始しました",
-  "Macro recording stopped": "マクロ記録を停止しました"
+  "Macro recording stopped": "マクロ記録を停止しました",
+  // v2.6.3 Save As dialog
+  "File path": "ファイルパス",
+  "UTF-8 with BOM": "UTF-8 (BOM 付き)",
+  "Browse…": "参照…",
+  "Encoding": "エンコード",
+  "Line Endings (EOL)": "改行コード (EOL)",
 };
 
 const PT: Record<string, string> = {
@@ -2217,7 +2268,13 @@ const PT: Record<string, string> = {
   "Live-Diff ON": "Live-Diff ATIVADO",
   "Live-Diff OFF": "Live-Diff DESATIVADO",
   "Macro recording started": "Gravação de macro iniciada",
-  "Macro recording stopped": "Gravação de macro parada"
+  "Macro recording stopped": "Gravação de macro parada",
+  // v2.6.3 Save As dialog
+  "File path": "Caminho do arquivo",
+  "UTF-8 with BOM": "UTF-8 com BOM",
+  "Browse…": "Procurar…",
+  "Encoding": "Codificação",
+  "Line Endings (EOL)": "Fins de linha (EOL)",
 };
 
 const KO: Record<string, string> = {
@@ -2365,7 +2422,13 @@ const KO: Record<string, string> = {
   "Live-Diff ON": "실시간 Diff 켜짐",
   "Live-Diff OFF": "실시간 Diff 꺼짐",
   "Macro recording started": "매크로 기록 시작됨",
-  "Macro recording stopped": "매크로 기록 중지됨"
+  "Macro recording stopped": "매크로 기록 중지됨",
+  // v2.6.3 Save As dialog
+  "File path": "파일 경로",
+  "UTF-8 with BOM": "BOM 포함 UTF-8",
+  "Browse…": "찾아보기…",
+  "Encoding": "인코딩",
+  "Line Endings (EOL)": "줄 끝 (EOL)",
 };
 
 const TR: Record<string, string> = {
@@ -2513,7 +2576,13 @@ const TR: Record<string, string> = {
   "Live-Diff ON": "Canlı Fark AÇIK",
   "Live-Diff OFF": "Canlı Fark KAPALI",
   "Macro recording started": "Makro kaydı başladı",
-  "Macro recording stopped": "Makro kaydı durduruldu"
+  "Macro recording stopped": "Makro kaydı durduruldu",
+  // v2.6.3 Save As dialog
+  "File path": "Dosya yolu",
+  "UTF-8 with BOM": "BOM'lu UTF-8",
+  "Browse…": "Gözat…",
+  "Encoding": "Kodlama",
+  "Line Endings (EOL)": "Satır sonları (EOL)",
 };
 
 const DICTS: Record<Exclude<Lang, "en">, Record<string, string>> = {

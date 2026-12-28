@@ -442,7 +442,9 @@ fn canonical_encoding(encoding: &str) -> &'static str {
         "utf-8-bom" | "utf8-bom" | "utf-8 bom" => "utf-8-bom",
         "utf-16le" | "utf16le" | "utf-16 le" => "utf-16le",
         "utf-16be" | "utf16be" | "utf-16 be" => "utf-16be",
-        "windows-1252" | "cp1252" | "ansi" | "iso-8859-1" | "latin1" => "windows-1252",
+        "windows-1252" | "cp1252" | "ansi" | "latin1" => "windows-1252",
+        // v2.6.3: ISO-8859-1 / Latin-1 is kept distinct from Windows-1252 (0x80-0x9F differ)
+        "iso-8859-1" | "iso8859-1" | "iso-8859-1 / latin-1" => "iso-8859-1",
         _ => "utf-8",
     }
 }
@@ -456,6 +458,9 @@ fn decode_bytes_with_encoding(bytes: &[u8], encoding: &str) -> (String, &'static
         "windows-1252" => (WINDOWS_1252, 0),
         _ => (UTF_8, if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) { 3 } else { 0 }),
     };
+    if canon == "iso-8859-1" {
+        return (bytes.iter().map(|&b| b as char).collect(), canon);
+    }
     let data = &bytes[bom.min(bytes.len())..];
     let (cow, _, _) = enc.decode(data);
     (cow.into_owned(), canon)
@@ -475,8 +480,14 @@ fn encode_bytes(text: &str, encoding: &str, eol: &str) -> Result<Vec<u8>, String
         "utf-16le" => { let mut b = vec![0xFF, 0xFE]; b.extend(normalized.encode_utf16().flat_map(u16::to_le_bytes)); b }
         "utf-16be" => { let mut b = vec![0xFE, 0xFF]; b.extend(normalized.encode_utf16().flat_map(u16::to_be_bytes)); b }
         "windows-1252" => WINDOWS_1252.encode(&normalized).0.into_owned(),
+        "iso-8859-1" => encode_latin1(&normalized),
         _ => normalized.into_bytes(),
     })
+}
+
+/// v2.6.3: ISO-8859-1 — U+0000..U+00FF map to the identical byte, others become '?'.
+fn encode_latin1(text: &str) -> Vec<u8> {
+    text.chars().map(|c| if (c as u32) <= 0xFF { c as u8 } else { b'?' }).collect()
 }
 
 /// Encode WITHOUT touching EOLs — disk replace changes only matched spans.
@@ -486,6 +497,7 @@ fn encode_raw(text: &str, encoding: &str) -> Vec<u8> {
         "utf-16le" => { let mut b = vec![0xFF, 0xFE]; b.extend(text.encode_utf16().flat_map(u16::to_le_bytes)); b }
         "utf-16be" => { let mut b = vec![0xFE, 0xFF]; b.extend(text.encode_utf16().flat_map(u16::to_be_bytes)); b }
         "windows-1252" => WINDOWS_1252.encode(text).0.into_owned(),
+        "iso-8859-1" => encode_latin1(text),
         _ => text.as_bytes().to_vec(),
     }
 }
@@ -1797,6 +1809,7 @@ fn canonical_encoding_and_bom(sample: &[u8], override_enc: Option<&str>) -> (Str
                 ("utf-16be".into(), bom)
             }
             "windows-1252" | "ansi" | "latin1" => ("windows-1252".into(), 0),
+            "iso-8859-1" | "iso8859-1" => ("iso-8859-1".into(), 0),
             _ => {
                 let bom = if sample.starts_with(&[0xEF, 0xBB, 0xBF]) { 3 } else { 0 };
                 ("utf-8".into(), bom)
@@ -1808,6 +1821,10 @@ fn canonical_encoding_and_bom(sample: &[u8], override_enc: Option<&str>) -> (Str
 }
 
 fn decode_line_slice(raw: &[u8], encoding: &str) -> String {
+    if encoding == "iso-8859-1" {
+        let t: String = raw.iter().map(|&b| b as char).collect();
+        return t.trim_end_matches(&['\r', '\n'][..]).to_string();
+    }
     let enc = match encoding {
         "utf-16le" => UTF_16LE,
         "utf-16be" => UTF_16BE,
@@ -2978,6 +2995,29 @@ mod tests {
                 let (cow, _, _) = e.decode(&bytes[bom.min(bytes.len())..]);
                 assert_eq!(cow.replace('\r', ""), text.replace('\r', ""), "roundtrip mismatch {enc}/{eol}");
             }
+        }
+    }
+
+    #[test]
+    fn encoding_save_as_latin1_roundtrip_v263() {
+        let sample = "Grüße äöü\nLatin-1";
+        for eol in ["CRLF", "LF", "CR"] {
+            let bytes = encode_bytes(sample, "iso-8859-1", eol).unwrap();
+            assert!(bytes.contains(&0xFC), "ü must be a single Latin-1 byte");
+            let (decoded, canon) = decode_bytes_with_encoding(&bytes, "iso-8859-1");
+            assert_eq!(canon, "iso-8859-1");
+            assert_eq!(decoded.replace("\r\n", "\n").replace('\r', "\n"), sample);
+        }
+        // 0x80 is a C1 control in Latin-1 but the Euro sign in Windows-1252
+        let l1 = encode_bytes("\u{80}", "iso-8859-1", "LF").unwrap();
+        assert_eq!(l1, vec![0x80]);
+        let (d, _) = decode_bytes_with_encoding(&[0x80], "iso-8859-1");
+        assert_eq!(d, "\u{80}");
+        for enc in ["utf-8", "utf-8-bom", "utf-16le", "utf-16be", "windows-1252", "iso-8859-1"] {
+            let bytes = encode_bytes("HexPad äöü", enc, "CRLF").unwrap();
+            let (d, c) = decode_bytes_with_encoding(&bytes, enc);
+            assert_eq!(c, enc);
+            assert_eq!(d.replace("\r\n", "\n"), "HexPad äöü");
         }
     }
 

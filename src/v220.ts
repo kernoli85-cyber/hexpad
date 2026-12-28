@@ -298,8 +298,15 @@ function renderDockSide(side: "right" | "bottom") {
   host.querySelectorAll("[data-tab]").forEach(btn => {
     btn.addEventListener("click", e => {
       if ((e.target as HTMLElement).closest("[data-close]")) return;
-      st.activeId = btn.getAttribute("data-tab");
+      const tabId = btn.getAttribute("data-tab");
+      // v2.6.3: clicking the already active dock tab closes that panel (toggle)
+      if (tabId && tabId === st.activeId) {
+        closeDockPanel(tabId);
+        return;
+      }
+      st.activeId = tabId;
       renderDockSide(side);
+      notifyDockChanged();
     });
   });
   host.querySelectorAll("[data-close]").forEach(btn => {
@@ -319,6 +326,7 @@ function renderDockSide(side: "right" | "bottom") {
     st.openIds = [];
     st.activeId = null;
     renderDockSide(side);
+    notifyDockChanged();
   });
 
   const body = host.querySelector(`#dock-body-${side}`) as HTMLElement | null;
@@ -348,6 +356,7 @@ export function openDockPanel(id: string, sideOverride?: "right" | "bottom") {
   dockState[side].activeId = id;
   renderDockSide(other);
   renderDockSide(side);
+  notifyDockChanged();
 }
 
 export function closeDockPanel(id: string) {
@@ -360,6 +369,24 @@ export function closeDockPanel(id: string) {
       renderDockSide(side);
     }
   }
+  notifyDockChanged();
+}
+
+/** v2.6.3: true if the panel is open and is the currently visible (active) tab of its dock. */
+export function isDockPanelActiveVisible(id: string): boolean {
+  for (const side of ["right", "bottom"] as const) {
+    const st = dockState[side];
+    if (st.openIds.includes(id) && st.activeId === id) return true;
+  }
+  return false;
+}
+
+export function isDockPanelOpen(id: string): boolean {
+  return dockState.right.openIds.includes(id) || dockState.bottom.openIds.includes(id);
+}
+
+function notifyDockChanged() {
+  try { window.dispatchEvent(new CustomEvent("hexpad-dock-changed")); } catch { /* ignore */ }
 }
 
 export function toggleDockPanel(id: string) {

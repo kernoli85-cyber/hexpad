@@ -281,6 +281,22 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 ;    only if a previous installation was detected
 Var ReinstallPageCheck
 Page custom PageReinstall PageLeaveReinstall
+; v2.6.3: make the radio button on top of the stack multi-line + top aligned.
+; Input: control handle on stack. Clobbers $4.
+Function HexPadRadioMultilineTop
+  Exch $4 ; $4 = hwnd
+  Push $5
+  System::Call 'user32::GetWindowLongW(p r4, i -16) i .r5'
+  ; clear BS_VCENTER/BS_BOTTOM (0x0C00), set BS_MULTILINE (0x2000) | BS_TOP (0x0400)
+  IntOp $5 $5 & 0xFFFFF3FF
+  IntOp $5 $5 | 0x2400
+  System::Call 'user32::SetWindowLongW(p r4, i -16, i r5)'
+  ; SWP_NOSIZE|SWP_NOMOVE|SWP_NOZORDER|SWP_FRAMECHANGED = 0x37
+  System::Call 'user32::SetWindowPos(p r4, p 0, i 0, i 0, i 0, i 0, i 0x37)'
+  Pop $5
+  Pop $4
+FunctionEnd
+
 Function PageReinstall
   ; Uninstall previous WiX installation if exists.
   ;
@@ -371,15 +387,22 @@ Function PageReinstall
     Pop $R4
     ${IfThen} $(^RTL) = 1 ${|} nsDialogs::SetRTL $(^RTL) ${|}
 
-    ${NSD_CreateLabel} 0 0 100% 24u $R1
+    ${NSD_CreateLabel} 0 0 100% 28u $R1
     Pop $R1
 
-    ${NSD_CreateRadioButton} 30u 50u -30u 8u $R2
+    ; v2.6.3: the first option text wraps onto several lines — give both radios
+    ; enough height and top-align multi-line text (BS_MULTILINE | BS_TOP) so it is
+    ; no longer vertically centred and clipped.
+    ${NSD_CreateRadioButton} 30u 32u -30u 34u $R2
     Pop $R2
+    Push $R2
+    Call HexPadRadioMultilineTop
     ${NSD_OnClick} $R2 PageReinstallUpdateSelection
 
-    ${NSD_CreateRadioButton} 30u 70u -30u 8u $R3
+    ${NSD_CreateRadioButton} 30u 70u -30u 22u $R3
     Pop $R3
+    Push $R3
+    Call HexPadRadioMultilineTop
     ; Disable this radio button if downgrading and downgrades are disabled
     !if "${ALLOWDOWNGRADES}" == "false"
       ${IfThen} $R0 = -1 ${|} EnableWindow $R3 0 ${|}

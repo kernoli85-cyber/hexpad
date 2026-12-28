@@ -310,17 +310,19 @@ button { font: inherit; color: inherit; background: none; border: none; cursor: 
 /* hex view */
 .doc.hex-only .main-pane { display: none; }
 .doc.hex-only .hex-pane { flex: 1 1 auto; min-width: 0; border-left: none; }
-.hex-pane { flex: 0 0 min(52%, 660px); min-width: 460px; border-left: 1px solid var(--border); }
+/* v2.6.3: hex pane hugs the actual hex content (toolbar no longer dictates width) */
+.hex-pane { flex: 0 0 auto; width: max-content; min-width: 0; max-width: 75%; border-left: 1px solid var(--border); --hex-zoom: 1; }
+.doc.hex-only .hex-pane { flex: 1 1 auto; width: auto; max-width: none; }
 .doc.hex-left .hex-pane { border-left: none; border-right: 1px solid var(--border); }
-.hex-pane .pane-head { flex-wrap: wrap; height: auto; min-height: 28px; padding: 4px 8px 4px 12px; row-gap: 4px; }
+.hex-pane .pane-head { flex-wrap: wrap; contain: inline-size; height: auto; min-height: 28px; padding: 4px 8px 4px 12px; row-gap: 4px; }
 .hex-pane .pane-head > span { white-space: nowrap; }
 .hex-scroll-area { flex: 1 1 auto; min-height: 0; display: flex; position: relative; }
-.hex-body { flex: 1 1 auto; min-width: 0; min-height: 0; position: relative; font-family: var(--mono); font-size: 11.5px; overflow-x: auto; overflow-y: hidden; }
+.hex-body { flex: 1 1 auto; min-width: 0; min-height: 0; position: relative; font-family: var(--mono); font-size: calc(11.5px * var(--hex-zoom, 1)); overflow-x: auto; overflow-y: hidden; }
 .hex-sb { width: 10px; flex-shrink: 0; position: relative; background: var(--chrome); border-left: 1px solid var(--border); }
 .hex-sb-thumb { position: absolute; left: 1px; right: 1px; min-height: 24px; border-radius: 4px; background: color-mix(in srgb, var(--muted) 45%, transparent); }
 .hex-spacer { width: 1px; }
 .hex-rows { position: absolute; top: 0; left: 0; width: max-content; min-width: 100%; will-change: transform; }
-.hex-row { display: flex; align-items: center; height: 20px; line-height: 20px; padding: 0 10px; white-space: pre; }
+.hex-row { display: flex; align-items: center; height: calc(20px * var(--hex-zoom, 1)); line-height: calc(20px * var(--hex-zoom, 1)); padding: 0 calc(10px * var(--hex-zoom, 1)); white-space: pre; }
 .hex-row:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); }
 .hex-off { color: var(--muted); width: 9ch; flex-shrink: 0; }
 .hex-bytes { display: flex; align-items: center; gap: 0.3ch; flex-shrink: 0; }
@@ -1886,7 +1888,8 @@ button { font: inherit; color: inherit; background: none; border: none; cursor: 
 
 /* Dual Split-View Hex Toolbar & Selection / Search Highlights */
 .hex-v2-bar {
-  display: flex; align-items: center; gap: 4px; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none;
+  display: flex; align-items: center; gap: 3px; flex-wrap: wrap; overflow: hidden; scrollbar-width: none;
+  width: auto; min-width: 0; max-width: 100%; align-self: stretch; contain: inline-size; box-sizing: border-box;
   padding: 3px 6px; border-bottom: 1px solid var(--border);
   background: var(--surface, rgba(128,128,128,.06)); font-size: 11px;
 }
@@ -1896,10 +1899,10 @@ button { font: inherit; color: inherit; background: none; border: none; cursor: 
   border: 1px solid var(--border); background: var(--bg); color: var(--text);
   font-family: var(--mono, monospace);
 }
-.hex-v2-bar .hx-q { width: 108px; }
+.hex-v2-bar .hx-q { width: 92px; }
 .hex-v2-bar .hx-off-in { width: 62px; }
 .hex-v2-bar button {
-  height: 22px; padding: 0 5px; border-radius: 4px; font-size: 10.5px; flex-shrink: 0;
+  height: 22px; padding: 0 4px; border-radius: 4px; font-size: 10.5px; flex-shrink: 0;
   border: 1px solid var(--border); background: var(--bg); color: var(--text);
   cursor: pointer; white-space: nowrap;
 }
@@ -3122,15 +3125,46 @@ button svg, button svg *,
   overflow: hidden;
 }
 
-/* v2.6.2: True LTR / RTL writing direction support (Source + RichText) */
+/* v2.6.2/v2.6.3: True LTR / RTL writing direction support (Source + RichText).
+   unicode-bidi: plaintext only changed alignment for Latin text; bidi-override
+   forces the actual character order to run right-to-left. */
 .cm-editor.hexpad-rtl .cm-content,
-.cm-editor.hexpad-rtl .cm-line {
-  direction: rtl;
-  unicode-bidi: plaintext;
+.cm-editor.hexpad-rtl .cm-line,
+.cm-editor.hexpad-rtl .cm-line * {
+  direction: rtl !important;
+  unicode-bidi: bidi-override !important;
   text-align: right;
 }
-.rich-view.hexpad-rtl {
-  direction: rtl;
-  unicode-bidi: plaintext;
+.cm-editor:not(.hexpad-rtl) .cm-content {
+  direction: ltr;
+  unicode-bidi: normal;
+}
+.rich-view.hexpad-rtl,
+.rich-view.hexpad-rtl * {
+  direction: rtl !important;
+  unicode-bidi: bidi-override !important;
   text-align: right;
 }
+.rich-view:not(.hexpad-rtl) {
+  unicode-bidi: normal;
+}
+
+/* v2.6.3: Save As dialog with encoding + line-ending selection */
+.saveas-modal { width: 520px; max-width: 94vw; display: flex; flex-direction: column; gap: 12px; }
+.saveas-modal h2 { margin: 0; font-size: 16px; }
+.saveas-row { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+.saveas-path { display: flex; gap: 6px; }
+.saveas-path input { flex: 1 1 auto; min-width: 0; }
+.saveas-modal input[type="text"], .saveas-modal select {
+  height: 28px; padding: 0 8px; border-radius: 5px; border: 1px solid var(--border);
+  background: var(--bg); color: var(--text); font-size: 12.5px;
+}
+.saveas-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.saveas-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+.saveas-actions button, .saveas-path button {
+  height: 28px; padding: 0 14px; border-radius: 5px; border: 1px solid var(--border);
+  background: var(--bg); color: var(--text); cursor: pointer; font-size: 12.5px;
+}
+.saveas-actions button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.plugin-qbtn.dock-active { background: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--accent); box-shadow: inset 0 -2px 0 var(--accent); }
+
