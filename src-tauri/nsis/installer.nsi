@@ -76,6 +76,102 @@ Var NoShortcutMode
 Var WixMode
 Var OldMainBinaryName
 
+; HexPad v2.6.1: Clean crash heartbeat & write clean.exit marker so next start never triggers false Safe Mode
+!macro HexPadCleanCrashSentinel
+  Push $R8
+  SetShellVarContext current
+  IfFileExists "$APPDATA\HexPad\*.*" 0 +5
+    Delete "$APPDATA\HexPad\heartbeat"
+    FileOpen $R8 "$APPDATA\HexPad\clean.exit" w
+    FileWrite $R8 "1"
+    FileClose $R8
+  IfFileExists "$INSTDIR\HexPad-Data\*.*" 0 +5
+    Delete "$INSTDIR\HexPad-Data\heartbeat"
+    FileOpen $R8 "$INSTDIR\HexPad-Data\clean.exit" w
+    FileWrite $R8 "1"
+    FileClose $R8
+  !if "${INSTALLMODE}" == "both"
+    ${If} $MultiUser.InstallMode == "AllUsers"
+      SetShellVarContext all
+    ${EndIf}
+  !else if "${INSTALLMODE}" == "perMachine"
+    SetShellVarContext all
+  !endif
+  Pop $R8
+!macroend
+
+; HexPad v2.6.1: Graceful WM_CLOSE first (up to 3s), then fallback KillProcess, then clean crash sentinel
+!macro HexPadCloseRunningApp executableName productName
+  !define HpCloseID ${__LINE__}
+  nsis_tauri_utils::StrReplace "$(appRunning)" "{{product_name}}" "${productName}"
+  Pop $R1
+  nsis_tauri_utils::StrReplace "$(appRunningOkKill)" "{{product_name}}" "${productName}"
+  Pop $R2
+  nsis_tauri_utils::StrReplace "$(failedToKillApp)" "{{product_name}}" "${productName}"
+  Pop $R3
+  !if "${INSTALLMODE}" == "currentUser"
+    nsis_tauri_utils::FindProcessCurrentUser "${executableName}"
+  !else
+    nsis_tauri_utils::FindProcess "${executableName}"
+  !endif
+  Pop $R0
+  ${If} $R0 = 0
+    IfSilent hp_close_${HpCloseID} 0
+    ${IfThen} $PassiveMode != 1 ${|} MessageBox MB_OKCANCEL $R2 IDOK hp_close_${HpCloseID} IDCANCEL hp_cancel_${HpCloseID} ${|}
+    hp_close_${HpCloseID}:
+      ; Step 1: Graceful close via WM_CLOSE (taskkill without /F)
+      nsExec::ExecToStack 'taskkill /IM "${executableName}"'
+      Pop $R4
+      Pop $R5
+      StrCpy $R6 0
+      hp_wait_${HpCloseID}:
+        Sleep 250
+        !if "${INSTALLMODE}" == "currentUser"
+          nsis_tauri_utils::FindProcessCurrentUser "${executableName}"
+        !else
+          nsis_tauri_utils::FindProcess "${executableName}"
+        !endif
+        Pop $R0
+        ${If} $R0 <> 0
+          Goto hp_sentinel_${HpCloseID}
+        ${EndIf}
+        IntOp $R6 $R6 + 1
+        IntCmp $R6 12 hp_force_${HpCloseID} hp_wait_${HpCloseID} hp_force_${HpCloseID}
+      ; Step 2: Fallback force-kill only if still running after 3s
+      hp_force_${HpCloseID}:
+        !if "${INSTALLMODE}" == "currentUser"
+          nsis_tauri_utils::KillProcessCurrentUser "${executableName}"
+        !else
+          nsis_tauri_utils::KillProcess "${executableName}"
+        !endif
+        Pop $R0
+        Sleep 500
+        ${If} $R0 = 0
+        ${OrIf} $R0 = 2
+          Goto hp_sentinel_${HpCloseID}
+        ${Else}
+          IfSilent hp_silent_${HpCloseID} hp_ui_${HpCloseID}
+          hp_silent_${HpCloseID}:
+            System::Call 'kernel32::AttachConsole(i -1)i.r0'
+            ${If} $0 <> 0
+              System::Call 'kernel32::GetStdHandle(i -11)i.r0'
+              System::call 'kernel32::SetConsoleTextAttribute(i r0, i 0x0004)'
+              FileWrite $0 "$R1$\n"
+            ${EndIf}
+            Abort
+          hp_ui_${HpCloseID}:
+            Abort $R3
+        ${EndIf}
+      hp_sentinel_${HpCloseID}:
+        !insertmacro HexPadCleanCrashSentinel
+        Goto hp_done_${HpCloseID}
+    hp_cancel_${HpCloseID}:
+      Abort $R1
+  ${EndIf}
+  hp_done_${HpCloseID}:
+    !undef HpCloseID
+!macroend
+
 Name "${PRODUCTNAME}"
 BrandingText "${COPYRIGHT}"
 OutFile "${OUTFILE}"
@@ -238,11 +334,15 @@ Function PageReinstall
     StrCpy $R2 "$(addOrReinstall)"
     StrCpy $R3 "$(uninstallApp)"
     !insertmacro MUI_HEADER_TEXT "$(alreadyInstalled)" "$(chooseMaintenanceOption)"
-  ; Upgrading
+  ; Upgrading — HexPad v2.6.1 defaults to In-Place Update (no prior uninstall)
   ${ElseIf} $R0 = 1
     StrCpy $R1 "$(olderOrUnknownVersionInstalled)"
-    StrCpy $R2 "$(uninstallBeforeInstalling)"
-    StrCpy $R3 "$(dontUninstall)"
+    ${If} $LANGUAGE = 1031
+      StrCpy $R2 "Bestehende Installation direkt aktualisieren (empfohlen — Einstellungen & offene Tabs bleiben erhalten)"
+    ${Else}
+      StrCpy $R2 "Update existing installation in-place (recommended — keeps settings, tabs & custom plugins)"
+    ${EndIf}
+    StrCpy $R3 "$(uninstallBeforeInstalling)"
     !insertmacro MUI_HEADER_TEXT "$(alreadyInstalled)" "$(choowHowToInstall)"
   ; Downgrading
   ${ElseIf} $R0 = -1
@@ -324,17 +424,19 @@ Function PageLeaveReinstall
   ; $R1 holds the radio buttons state:
   ;   1 => first choice was selected
   ;   0 => second choice was selected
-  ${If} $R0 = 0 ; Same version, proceed
-    ${If} $R1 = 1              ; User chose to add/reinstall
+  ${If} $R0 = 0 ; Same version, proceed with in-place update/repair
+    ${If} $R1 = 1              ; User chose to update/reinstall in-place
+      StrCpy $UpdateMode 1
       Goto reinst_done
     ${Else}                    ; User chose to uninstall
       Goto reinst_uninstall
     ${EndIf}
-  ${ElseIf} $R0 = 1 ; Upgrading
-    ${If} $R1 = 1              ; User chose to uninstall
+  ${ElseIf} $R0 = 1 ; Upgrading — Radio 1 is In-Place Update (default)
+    ${If} $R1 = 1              ; User chose In-Place Update (no uninstall)
+      StrCpy $UpdateMode 1
+      Goto reinst_done
+    ${Else}                    ; User explicitly chose Uninstall first
       Goto reinst_uninstall
-    ${Else}
-      Goto reinst_done         ; User chose NOT to uninstall
     ${EndIf}
   ${ElseIf} $R0 = -1 ; Downgrading
     ${If} $R1 = 1              ; User chose to uninstall
@@ -647,7 +749,7 @@ Section "HexPad Core (Required)" SecCore
     !insertmacro NSIS_HOOK_PREINSTALL
   !endif
 
-  !insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+  !insertmacro HexPadCloseRunningApp "${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
 
   ; Copy main executable
   File "${MAINBINARYSRCPATH}"
@@ -755,21 +857,27 @@ Section "HexPad Core (Required)" SecCore
 SectionEnd
 
 Section "Text & Dev Plugins (JS, ~50 KB)" SecJsPlugins
+  RMDir /r "$INSTDIR\plugins\regex-lab"
   SetOutPath "$INSTDIR\plugins\regex-lab"
   File "..\..\..\..\..\official-plugins\regex-lab\manifest.json"
   File "..\..\..\..\..\official-plugins\regex-lab\plugin.js"
+  RMDir /r "$INSTDIR\plugins\format-converter"
   SetOutPath "$INSTDIR\plugins\format-converter"
   File "..\..\..\..\..\official-plugins\format-converter\manifest.json"
   File "..\..\..\..\..\official-plugins\format-converter\plugin.js"
+  RMDir /r "$INSTDIR\plugins\csv-tools"
   SetOutPath "$INSTDIR\plugins\csv-tools"
   File "..\..\..\..\..\official-plugins\csv-tools\manifest.json"
   File "..\..\..\..\..\official-plugins\csv-tools\plugin.js"
+  RMDir /r "$INSTDIR\plugins\text-toolbox"
   SetOutPath "$INSTDIR\plugins\text-toolbox"
   File "..\..\..\..\..\official-plugins\text-toolbox\manifest.json"
   File "..\..\..\..\..\official-plugins\text-toolbox\plugin.js"
+  RMDir /r "$INSTDIR\plugins\markdown-toc"
   SetOutPath "$INSTDIR\plugins\markdown-toc"
   File "..\..\..\..\..\official-plugins\markdown-toc\manifest.json"
   File "..\..\..\..\..\official-plugins\markdown-toc\plugin.js"
+  RMDir /r "$INSTDIR\plugins\hex-templates"
   SetOutPath "$INSTDIR\plugins\hex-templates"
   File "..\..\..\..\..\official-plugins\hex-templates\manifest.json"
   File "..\..\..\..\..\official-plugins\hex-templates\plugin.js"
@@ -777,6 +885,7 @@ Section "Text & Dev Plugins (JS, ~50 KB)" SecJsPlugins
 SectionEnd
 
 Section "Office Studio (.xlsx / .docx)" SecOffice
+  RMDir /r "$INSTDIR\plugins\office-studio"
   SetOutPath "$INSTDIR\plugins\office-studio"
   File "..\..\..\..\..\official-plugins\office-studio\manifest.json"
   File "..\..\..\..\..\official-plugins\office-studio\plugin.js"
@@ -785,6 +894,7 @@ Section "Office Studio (.xlsx / .docx)" SecOffice
 SectionEnd
 
 Section "PDF Studio (.pdf)" SecPdf
+  RMDir /r "$INSTDIR\plugins\pdf-studio"
   SetOutPath "$INSTDIR\plugins\pdf-studio"
   File "..\..\..\..\..\official-plugins\pdf-studio\manifest.json"
   File "..\..\..\..\..\official-plugins\pdf-studio\plugin.js"
@@ -795,6 +905,7 @@ Section "PDF Studio (.pdf)" SecPdf
 SectionEnd
 
 Section "Local Offline OCR" SecOcr
+  RMDir /r "$INSTDIR\plugins\local-ocr"
   SetOutPath "$INSTDIR\plugins\local-ocr"
   File "..\..\..\..\..\official-plugins\local-ocr\manifest.json"
   File "..\..\..\..\..\official-plugins\local-ocr\plugin.js"
@@ -803,6 +914,7 @@ Section "Local Offline OCR" SecOcr
 SectionEnd
 
 Section "SQLite Browser (.db / .sqlite)" SecSqlite
+  RMDir /r "$INSTDIR\plugins\sqlite-browser"
   SetOutPath "$INSTDIR\plugins\sqlite-browser"
   File "..\..\..\..\..\official-plugins\sqlite-browser\manifest.json"
   File "..\..\..\..\..\official-plugins\sqlite-browser\plugin.js"
@@ -811,6 +923,7 @@ Section "SQLite Browser (.db / .sqlite)" SecSqlite
 SectionEnd
 
 Section "Archive Inspector (.zip / .tar.gz)" SecArchive
+  RMDir /r "$INSTDIR\plugins\archive-inspector"
   SetOutPath "$INSTDIR\plugins\archive-inspector"
   File "..\..\..\..\..\official-plugins\archive-inspector\manifest.json"
   File "..\..\..\..\..\official-plugins\archive-inspector\plugin.js"
@@ -819,6 +932,7 @@ Section "Archive Inspector (.zip / .tar.gz)" SecArchive
 SectionEnd
 
 Section "HTTP / REST Scratchpad (.http)" SecHttp
+  RMDir /r "$INSTDIR\plugins\http-scratchpad"
   SetOutPath "$INSTDIR\plugins\http-scratchpad"
   File "..\..\..\..\..\official-plugins\http-scratchpad\manifest.json"
   File "..\..\..\..\..\official-plugins\http-scratchpad\plugin.js"
@@ -876,7 +990,7 @@ Section Uninstall
     !insertmacro NSIS_HOOK_PREUNINSTALL
   !endif
 
-  !insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+  !insertmacro HexPadCloseRunningApp "${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
 
   ; Delete the app directory and its content from disk
   ; Copy main executable
@@ -997,8 +1111,15 @@ SectionEnd
 
 Function RestorePreviousInstallLocation
   ReadRegStr $4 SHCTX "${MANUPRODUCTKEY}" ""
-  StrCmp $4 "" +2 0
+  ${If} $4 == ""
+    ReadRegStr $4 HKLM "${MANUPRODUCTKEY}" ""
+  ${EndIf}
+  ${If} $4 == ""
+    ReadRegStr $4 HKCU "${MANUPRODUCTKEY}" ""
+  ${EndIf}
+  ${If} $4 != ""
     StrCpy $INSTDIR $4
+  ${EndIf}
 FunctionEnd
 
 Function Skip

@@ -2,6 +2,7 @@ import { runSnipOverlayMode } from "./v260";
 import { ENCODING_OPTIONS, EOL_OPTIONS, openEncodingPopup, openEolPopup, closeStatusPopup, openDiffStudio, initSnippetsManager, type V151Snippet } from "./v151";
 import { LargeFileController, LiveLogTailController, renderHexValueInspector, humanSize, type LargeOpenResult } from "./v160";
 import { invoke } from "@tauri-apps/api/core";
+import { getVersion } from "@tauri-apps/api/app";
 import { getCurrentWindow, Effect } from "@tauri-apps/api/window";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { listen } from "@tauri-apps/api/event";
@@ -5930,6 +5931,10 @@ setNavEl?.addEventListener("keydown", e => {
   }
 });
  $("#about-ok").addEventListener("click", closeModals);
+getVersion().then(ver => {
+  const el = document.getElementById("about-version");
+  if (el && ver) el.innerHTML = "<strong>HexPad v" + ver + " — Lean Core &amp; Modular Plugin Ecosystem</strong>";
+}).catch(() => {});
 for (const id of ["settings-modal", "about-modal", "diff-modal", "snippets-modal", "palette-modal", "shortcuts-modal"]) {
   const m = $("#" + id);
   m.addEventListener("click", e => { if (e.target === m) m.classList.add("hidden"); });

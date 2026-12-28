@@ -152,7 +152,7 @@ pub struct ReplaceInFilesResult {
     total_files: u64,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BootState {
     crashed: bool,
@@ -358,10 +358,14 @@ fn get_launch_paths(state: tauri::State<LaunchPaths>) -> Vec<String> {
     state.0.lock().map(|v| v.clone()).unwrap_or_default()
 }
 
-#[command]
-fn exit_app(app: tauri::AppHandle) {
+fn write_clean_exit_marker() {
     let _ = std::fs::remove_file(heartbeat_path());
     let _ = std::fs::write(clean_marker(), b"1");
+}
+
+#[command]
+fn exit_app(app: tauri::AppHandle) {
+    write_clean_exit_marker();
     app.exit(0);
 }
 
@@ -1560,35 +1564,49 @@ fn flag_js_crash(message: String) {
 
 /* ---------- crash / safe-mode detection ---------- */
 
-#[command]
-fn boot_state() -> BootState {
+struct InitialBootState(Mutex<Option<BootState>>);
+
+fn evaluate_boot_state_in(dir: &std::path::Path) -> BootState {
+    let p_flag = dir.join("panic.pending");
+    let c_mark = dir.join("clean.exit");
+    let hb = dir.join("heartbeat");
     // 1) a Rust panic left a flag → report it (once)
-    if let Ok(report) = std::fs::read_to_string(panic_flag()) {
-        let _ = std::fs::remove_file(panic_flag());
-        let _ = std::fs::remove_file(heartbeat_path());
+    if let Ok(report) = std::fs::read_to_string(&p_flag) {
+        let _ = std::fs::remove_file(&p_flag);
+        let _ = std::fs::remove_file(&hb);
         return BootState { crashed: true, crash_report: Some(report.trim().to_string()) };
     }
     // 2) clean exit marker → normal
-    if clean_marker().exists() {
-        let _ = std::fs::remove_file(clean_marker());
-        let _ = std::fs::remove_file(heartbeat_path());
+    if c_mark.exists() {
+        let _ = std::fs::remove_file(&c_mark);
+        let _ = std::fs::remove_file(&hb);
         return BootState { crashed: false, crash_report: None };
     }
-    // 3) fresh heartbeat → process died hard (kill, power loss)
-    if let Ok(meta) = std::fs::metadata(heartbeat_path()) {
+    // 3) fresh heartbeat from PREVIOUS process → process died hard (kill, power loss)
+    if let Ok(meta) = std::fs::metadata(&hb) {
         let recent = meta
             .modified()
             .ok()
             .and_then(|m| m.elapsed().ok())
             .map(|d| d.as_secs() < 90)
             .unwrap_or(false);
-        let _ = std::fs::remove_file(heartbeat_path());
+        let _ = std::fs::remove_file(&hb);
         if recent {
             return BootState { crashed: true, crash_report: None };
         }
     }
-    let _ = std::fs::remove_file(heartbeat_path());
+    let _ = std::fs::remove_file(&hb);
     BootState { crashed: false, crash_report: None }
+}
+
+#[command]
+fn boot_state(state: tauri::State<InitialBootState>) -> BootState {
+    state
+        .0
+        .lock()
+        .ok()
+        .and_then(|mut g| g.take())
+        .unwrap_or(BootState { crashed: false, crash_report: None })
 }
 
 #[command]
@@ -2641,6 +2659,9 @@ pub fn run() {
         let _ = std::fs::write(crash_dir().join(&name), format!("HexPad panic\n\n{info}\n\nBacktrace:\n{bt}"));
         let _ = std::fs::write(panic_flag(), name);
     }));
+    // v2.6.1: Evaluate previous-session boot state BEFORE starting this process's heartbeat
+    // (prevents fresh installs / updates from falsely detecting our own heartbeat as a crash!)
+    let initial_boot = evaluate_boot_state_in(&app_dir());
     // heartbeat for hard-kill detection
     std::thread::spawn(|| {
         loop {
@@ -2669,6 +2690,7 @@ pub fn run() {
         .manage(Watchers(Mutex::new(HashMap::new())))
         .manage(TrayState(Mutex::new(None)))
         .manage(LargeFiles::new())
+        .manage(InitialBootState(Mutex::new(Some(initial_boot))))
         .invoke_handler(tauri::generate_handler![
             open_file, open_path, open_path_with_encoding, save_file, save_file_as, export_text_file,
             read_hex, write_hex, confirm_action, show_info,
@@ -2699,8 +2721,13 @@ pub fn run() {
             v230::plugin_set_enabled, v230::plugin_uninstall,
             v230::plugin_invoke_helper, v230::plugin_file_dialog, v230::snip_set_buffer, v230::snip_take_buffer, v230::snip_set_result, v230::snip_take_result
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running HexPad");
+        .build(tauri::generate_context!())
+        .expect("error while building HexPad")
+        .run(|_app_handle, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                write_clean_exit_marker();
+            }
+        });
 }
 
 /* ---------- hardening gate: test suite (cargo test) ---------- */
@@ -2786,6 +2813,25 @@ mod tests {
         assert_eq!(p2.len(), 2); // ß folds to ss → BOTH words match
         assert_eq!(p2[0], (0, 7)); // "Straße" is 7 bytes (ß is 2)
         assert_eq!(p2[1], (8, 15));
+    }
+
+    #[test]
+    fn boot_state_fresh_clean_and_crash() {
+        let d = tmpdir("boot-state");
+        std::fs::create_dir_all(&d).unwrap();
+        // Fresh install (empty dir) must NEVER trigger Safe Mode
+        let b1 = evaluate_boot_state_in(&d);
+        assert!(!b1.crashed, "fresh boot must not report crash");
+        // Clean exit marker overrides recent heartbeat
+        std::fs::write(d.join("heartbeat"), b"1").unwrap();
+        std::fs::write(d.join("clean.exit"), b"1").unwrap();
+        let b2 = evaluate_boot_state_in(&d);
+        assert!(!b2.crashed, "clean.exit must prevent Safe Mode");
+        // Recent heartbeat without clean.exit -> genuine crash detected
+        std::fs::write(d.join("heartbeat"), b"1").unwrap();
+        let b3 = evaluate_boot_state_in(&d);
+        assert!(b3.crashed, "unclean recent heartbeat must report crash");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -2958,11 +3004,11 @@ mod tests {
     fn win32_wide_path_encodes_unicode_and_rejects_invalid() {
         assert!(encode_win32_wide_path(std::path::Path::new("")).is_none());
         assert!(encode_win32_wide_path(std::path::Path::new("bad\0path.txt")).is_none());
-        let p = std::path::Path::new(r"C:\Users\alice\Büro\Notizen.md");
+        let p = std::path::Path::new(r"C:\Users\demo\Büro\Notizen.md");
         let wide = encode_win32_wide_path(p).expect("valid unicode path");
         assert_eq!(*wide.last().unwrap(), 0u16);
         let decoded = String::from_utf16(&wide[..wide.len() - 1]).unwrap();
-        assert_eq!(decoded, r"C:\Users\alice\Büro\Notizen.md");
+        assert_eq!(decoded, r"C:\Users\demo\Büro\Notizen.md");
     }
 
     #[test]

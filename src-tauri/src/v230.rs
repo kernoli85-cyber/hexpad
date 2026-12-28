@@ -273,6 +273,22 @@ fn read_installed_from_dir(
     out
 }
 
+fn parse_semver(v: &str) -> (u64, u64, u64) {
+    let clean = v.trim().trim_start_matches('v').split('-').next().unwrap_or("");
+    let mut parts = clean.split('.').map(|s| s.parse::<u64>().unwrap_or(0));
+    (parts.next().unwrap_or(0), parts.next().unwrap_or(0), parts.next().unwrap_or(0))
+}
+
+fn semver_gt(a: &str, b: &str) -> bool {
+    parse_semver(a) > parse_semver(b)
+}
+
+fn read_manifest_version(dir: &Path) -> Option<String> {
+    let raw = fs::read_to_string(dir.join("manifest.json")).ok()?;
+    let m: PluginManifest = serde_json::from_str(&raw).ok()?;
+    Some(m.version)
+}
+
 pub fn list_installed_for(app_dir: &Path, bundled_dir: Option<&Path>) -> Vec<InstalledPluginInfo> {
     let st = load_state(app_dir);
     let mut map: HashMap<String, InstalledPluginInfo> = HashMap::new();
@@ -282,6 +298,12 @@ pub fn list_installed_for(app_dir: &Path, bundled_dir: Option<&Path>) -> Vec<Ins
         }
     }
     for item in read_installed_from_dir(&user_plugins_dir(app_dir), "user", &st) {
+        if let Some(existing) = map.get(&item.id) {
+            if semver_gt(&existing.version, &item.version) {
+                // Newer bundled plugin wins over stale older copy in user AppData
+                continue;
+            }
+        }
         map.insert(item.id.clone(), item);
     }
     let mut out: Vec<InstalledPluginInfo> = map.into_values().collect();
@@ -289,24 +311,33 @@ pub fn list_installed_for(app_dir: &Path, bundled_dir: Option<&Path>) -> Vec<Ins
     out
 }
 
-fn find_installed_dir(app_dir: &Path, plugin_id: &str) -> Result<PathBuf, String> {
+pub fn resolve_installed_dir_for(app_dir: &Path, bundled_dir: Option<&Path>, plugin_id: &str) -> Result<PathBuf, String> {
     if !is_valid_plugin_id(plugin_id) {
         return Err(format!("Invalid plugin id: {plugin_id}"));
     }
     let user_dir = user_plugins_dir(app_dir).join(plugin_id);
-    if user_dir.join("manifest.json").is_file() {
-        return Ok(user_dir);
-    }
-    if let Some(bdir) = bundled_plugins_dir() {
+    let user_ver = if user_dir.join("manifest.json").is_file() { read_manifest_version(&user_dir) } else { None };
+    let bundled_cand = bundled_dir.and_then(|bdir| {
         let st = load_state(app_dir);
-        if !st.hidden_bundled.contains(plugin_id) {
-            let p = bdir.join(plugin_id);
-            if p.join("manifest.json").is_file() {
-                return Ok(p);
-            }
+        if st.hidden_bundled.contains(plugin_id) { return None; }
+        let p = bdir.join(plugin_id);
+        if p.join("manifest.json").is_file() {
+            read_manifest_version(&p).map(|v| (p, v))
+        } else { None }
+    });
+    match (user_ver, bundled_cand) {
+        (Some(uv), Some((bp, bv))) => {
+            if semver_gt(&bv, &uv) { Ok(bp) } else { Ok(user_dir) }
         }
+        (Some(_), None) => Ok(user_dir),
+        (None, Some((bp, _))) => Ok(bp),
+        (None, None) => Err(format!("Plugin '{plugin_id}' is not installed")),
     }
-    Err(format!("Plugin '{plugin_id}' is not installed"))
+}
+
+fn find_installed_dir(app_dir: &Path, plugin_id: &str) -> Result<PathBuf, String> {
+    let bdir = bundled_plugins_dir();
+    resolve_installed_dir_for(app_dir, bdir.as_deref(), plugin_id)
 }
 
 pub fn install_from_source_dir(
@@ -864,6 +895,35 @@ mod tests {
         snip_set_buffer(Some("abc123".into())).unwrap();
         assert_eq!(snip_take_buffer().unwrap().as_deref(), Some("abc123"));
         assert_eq!(snip_take_buffer().unwrap(), None);
+        let _ = fs::remove_dir_all(&app);
+        let _ = fs::remove_dir_all(&bdir);
+    }
+
+    #[test]
+    fn test_newer_bundled_beats_stale_user_plugin() {
+        let app = mk_tmp("semver-app");
+        let bdir = mk_tmp("semver-bundled");
+        let u_ocr = user_plugins_dir(&app).join("local-ocr");
+        let b_ocr = bdir.join("local-ocr");
+        fs::create_dir_all(&u_ocr).unwrap();
+        fs::create_dir_all(&b_ocr).unwrap();
+        fs::write(u_ocr.join("manifest.json"), r#"{"id":"local-ocr","name":"Local OCR","version":"2.5.0","kind":"native","mode":"dock","entry":"plugin.js"}"#).unwrap();
+        fs::write(u_ocr.join("plugin.js"), "// old 2.5.0").unwrap();
+        fs::write(b_ocr.join("manifest.json"), r#"{"id":"local-ocr","name":"Local OCR","version":"2.6.1","kind":"native","mode":"dock","entry":"plugin.js"}"#).unwrap();
+        fs::write(b_ocr.join("plugin.js"), "// new 2.6.1").unwrap();
+        let listed = list_installed_for(&app, Some(&bdir));
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].version, "2.6.1");
+        assert_eq!(listed[0].source, "bundled");
+        let resolved = resolve_installed_dir_for(&app, Some(&bdir), "local-ocr").unwrap();
+        assert_eq!(resolved, b_ocr);
+        // Newer user plugin still wins over bundled
+        fs::write(u_ocr.join("manifest.json"), r#"{"id":"local-ocr","name":"Local OCR","version":"2.7.0","kind":"native","mode":"dock","entry":"plugin.js"}"#).unwrap();
+        let listed2 = list_installed_for(&app, Some(&bdir));
+        assert_eq!(listed2[0].version, "2.7.0");
+        assert_eq!(listed2[0].source, "user");
+        let resolved2 = resolve_installed_dir_for(&app, Some(&bdir), "local-ocr").unwrap();
+        assert_eq!(resolved2, u_ocr);
         let _ = fs::remove_dir_all(&app);
         let _ = fs::remove_dir_all(&bdir);
     }
