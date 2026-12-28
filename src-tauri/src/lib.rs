@@ -2697,7 +2697,7 @@ pub fn run() {
             v230::plugin_list_catalog, v230::plugin_install_from_catalog,
             v230::plugin_install_from_folder_or_file, v230::plugin_pick_package,
             v230::plugin_set_enabled, v230::plugin_uninstall,
-            v230::plugin_invoke_helper, v230::plugin_file_dialog
+            v230::plugin_invoke_helper, v230::plugin_file_dialog, v230::snip_set_buffer, v230::snip_take_buffer, v230::snip_set_result, v230::snip_take_result
         ])
         .run(tauri::generate_context!())
         .expect("error while running HexPad");
@@ -2958,11 +2958,11 @@ mod tests {
     fn win32_wide_path_encodes_unicode_and_rejects_invalid() {
         assert!(encode_win32_wide_path(std::path::Path::new("")).is_none());
         assert!(encode_win32_wide_path(std::path::Path::new("bad\0path.txt")).is_none());
-        let p = std::path::Path::new(r"C:\Users\user\Büro\Notizen.md");
+        let p = std::path::Path::new(r"C:\Users\alice\Büro\Notizen.md");
         let wide = encode_win32_wide_path(p).expect("valid unicode path");
         assert_eq!(*wide.last().unwrap(), 0u16);
         let decoded = String::from_utf16(&wide[..wide.len() - 1]).unwrap();
-        assert_eq!(decoded, r"C:\Users\user\Büro\Notizen.md");
+        assert_eq!(decoded, r"C:\Users\alice\Büro\Notizen.md");
     }
 
     #[test]

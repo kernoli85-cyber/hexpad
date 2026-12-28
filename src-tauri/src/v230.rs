@@ -522,9 +522,17 @@ pub fn plugin_list_catalog() -> Result<Vec<CatalogPluginEntry>, String> {
             item.enabled = inst.enabled;
         }
         let pkg_dir = cat_dir.join(&item.id);
-        item.available_locally = pkg_dir.join("manifest.json").is_file();
-        if item.available_locally {
-            let sz = dir_size_bytes(&pkg_dir);
+        let bundled_pkg = bdir.as_ref().map(|d| d.join(&item.id));
+        let active_src = if pkg_dir.join("manifest.json").is_file() {
+            Some(pkg_dir)
+        } else if let Some(bp) = bundled_pkg.filter(|p| p.join("manifest.json").is_file()) {
+            Some(bp)
+        } else {
+            None
+        };
+        item.available_locally = active_src.is_some();
+        if let Some(src_p) = active_src {
+            let sz = dir_size_bytes(&src_p);
             if sz > 0 {
                 item.size_kb = (sz + 1023) / 1024;
             }
@@ -538,13 +546,26 @@ pub fn plugin_install_from_catalog(plugin_id: String) -> Result<InstalledPluginI
     if !is_valid_plugin_id(&plugin_id) {
         return Err(format!("Invalid plugin id: {plugin_id}"));
     }
-    let cat_dir = find_catalog_dir()
-        .ok_or_else(|| "Official plugin catalog folder not found alongside HexPad".to_string())?;
-    let src_dir = cat_dir.join(&plugin_id);
-    if !src_dir.join("manifest.json").is_file() {
-        return Err(format!("Plugin '{plugin_id}' not found in local catalog"));
+    if let Some(cat_dir) = find_catalog_dir() {
+        let src_dir = cat_dir.join(&plugin_id);
+        if src_dir.join("manifest.json").is_file() {
+            return install_from_source_dir(&crate::app_dir(), &src_dir);
+        }
     }
-    install_from_source_dir(&crate::app_dir(), &src_dir)
+    if let Some(bdir) = bundled_plugins_dir() {
+        let bp = bdir.join(&plugin_id);
+        if bp.join("manifest.json").is_file() {
+            let app = crate::app_dir();
+            let mut st = load_state(&app);
+            st.hidden_bundled.remove(&plugin_id);
+            st.enabled.insert(plugin_id.clone(), true);
+            save_state(&app, &st)?;
+            if let Some(info) = list_installed_for(&app, Some(&bdir)).into_iter().find(|p| p.id == plugin_id) {
+                return Ok(info);
+            }
+        }
+    }
+    Err(format!("Plugin '{plugin_id}' not found in local catalog or bundled plugins folder"))
 }
 
 #[tauri::command]
@@ -721,6 +742,41 @@ pub fn plugin_file_dialog(
     Ok(picked.map(|p| p.to_string_lossy().to_string()))
 }
 
+
+/* ---------- v2.6.0 RAM-Only Screen Snip Buffer (Zero Disk Writes) ---------- */
+
+static SNIP_CAPTURE_BUF: std::sync::OnceLock<std::sync::Mutex<Option<String>>> = std::sync::OnceLock::new();
+static SNIP_RESULT_BUF: std::sync::OnceLock<std::sync::Mutex<Option<String>>> = std::sync::OnceLock::new();
+
+#[tauri::command]
+pub fn snip_set_buffer(base64_png: Option<String>) -> Result<bool, String> {
+    let lock = SNIP_CAPTURE_BUF.get_or_init(|| std::sync::Mutex::new(None));
+    let mut g = lock.lock().map_err(|_| "Snip buffer lock poisoned".to_string())?;
+    *g = base64_png;
+    Ok(true)
+}
+
+#[tauri::command]
+pub fn snip_take_buffer() -> Result<Option<String>, String> {
+    let lock = SNIP_CAPTURE_BUF.get_or_init(|| std::sync::Mutex::new(None));
+    let mut g = lock.lock().map_err(|_| "Snip buffer lock poisoned".to_string())?;
+    Ok(g.take())
+}
+
+#[tauri::command]
+pub fn snip_set_result(base64_png: Option<String>) -> Result<bool, String> {
+    let lock = SNIP_RESULT_BUF.get_or_init(|| std::sync::Mutex::new(None));
+    let mut g = lock.lock().map_err(|_| "Snip result lock poisoned".to_string())?;
+    *g = base64_png;
+    Ok(true)
+}
+
+#[tauri::command]
+pub fn snip_take_result() -> Result<Option<String>, String> {
+    let lock = SNIP_RESULT_BUF.get_or_init(|| std::sync::Mutex::new(None));
+    let mut g = lock.lock().map_err(|_| "Snip result lock poisoned".to_string())?;
+    Ok(g.take())
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -791,5 +847,24 @@ mod tests {
         assert_eq!(listed[0].name, "Hello World");
 
         let _ = fs::remove_dir_all(&app);
+    }
+    #[test]
+    fn test_hidden_bundled_filtered_and_snip_ram_roundtrip() {
+        let app = mk_tmp("hidden-app");
+        let bdir = mk_tmp("hidden-bundled");
+        let pdir = bdir.join("demo-bundled");
+        fs::create_dir_all(&pdir).unwrap();
+        fs::write(pdir.join("manifest.json"), r#"{"id":"demo-bundled","name":"Demo Bundled","version":"2.6.0","kind":"js","mode":"dock","entry":"plugin.js"}"#).unwrap();
+        fs::write(pdir.join("plugin.js"), "/* ok */").unwrap();
+        assert_eq!(list_installed_for(&app, Some(&bdir)).len(), 1);
+        let mut st = load_state(&app);
+        st.hidden_bundled.insert("demo-bundled".to_string());
+        save_state(&app, &st).unwrap();
+        assert!(list_installed_for(&app, Some(&bdir)).is_empty(), "hidden_bundled must be excluded from list_installed_for");
+        snip_set_buffer(Some("abc123".into())).unwrap();
+        assert_eq!(snip_take_buffer().unwrap().as_deref(), Some("abc123"));
+        assert_eq!(snip_take_buffer().unwrap(), None);
+        let _ = fs::remove_dir_all(&app);
+        let _ = fs::remove_dir_all(&bdir);
     }
 }

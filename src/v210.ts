@@ -141,10 +141,15 @@ export const cssVarEditorTheme: Extension = EditorView.theme({
   "&": { backgroundColor: "var(--editor-bg)", color: "var(--text)" },
   ".cm-content": { caretColor: "var(--cursor, var(--accent))" },
   ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--cursor, var(--accent))" },
-  "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection": {
-    backgroundColor: "var(--selection, color-mix(in srgb, var(--accent) 26%, transparent))",
+  "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-content ::selection": {
+    backgroundColor: "var(--selection, color-mix(in srgb, var(--accent) 48%, transparent))",
   },
-  ".cm-activeLine": { backgroundColor: "var(--active-line, color-mix(in srgb, var(--accent) 8%, transparent))" },
+  ".cm-selectionBackground": {
+    backgroundColor: "color-mix(in srgb, var(--selection, var(--accent)) 62%, transparent)",
+  },
+  ".cm-activeLine": {
+    backgroundColor: "color-mix(in srgb, var(--active-line, var(--accent)) 28%, transparent)",
+  },
   ".cm-gutters": {
     backgroundColor: "var(--gutter-bg, var(--chrome))",
     color: "var(--gutter-fg, var(--muted))",

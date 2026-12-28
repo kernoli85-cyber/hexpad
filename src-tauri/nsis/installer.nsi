@@ -776,7 +776,7 @@ Section "Text & Dev Plugins (JS, ~50 KB)" SecJsPlugins
   SetOutPath "$INSTDIR"
 SectionEnd
 
-Section /o "Office Studio (.xlsx / .docx)" SecOffice
+Section "Office Studio (.xlsx / .docx)" SecOffice
   SetOutPath "$INSTDIR\plugins\office-studio"
   File "..\..\..\..\..\official-plugins\office-studio\manifest.json"
   File "..\..\..\..\..\official-plugins\office-studio\plugin.js"
@@ -784,7 +784,7 @@ Section /o "Office Studio (.xlsx / .docx)" SecOffice
   SetOutPath "$INSTDIR"
 SectionEnd
 
-Section /o "PDF Studio (.pdf)" SecPdf
+Section "PDF Studio (.pdf)" SecPdf
   SetOutPath "$INSTDIR\plugins\pdf-studio"
   File "..\..\..\..\..\official-plugins\pdf-studio\manifest.json"
   File "..\..\..\..\..\official-plugins\pdf-studio\plugin.js"
@@ -794,7 +794,7 @@ Section /o "PDF Studio (.pdf)" SecPdf
   SetOutPath "$INSTDIR"
 SectionEnd
 
-Section /o "Local Offline OCR" SecOcr
+Section "Local Offline OCR" SecOcr
   SetOutPath "$INSTDIR\plugins\local-ocr"
   File "..\..\..\..\..\official-plugins\local-ocr\manifest.json"
   File "..\..\..\..\..\official-plugins\local-ocr\plugin.js"
@@ -802,7 +802,7 @@ Section /o "Local Offline OCR" SecOcr
   SetOutPath "$INSTDIR"
 SectionEnd
 
-Section /o "SQLite Browser (.db / .sqlite)" SecSqlite
+Section "SQLite Browser (.db / .sqlite)" SecSqlite
   SetOutPath "$INSTDIR\plugins\sqlite-browser"
   File "..\..\..\..\..\official-plugins\sqlite-browser\manifest.json"
   File "..\..\..\..\..\official-plugins\sqlite-browser\plugin.js"
@@ -810,7 +810,7 @@ Section /o "SQLite Browser (.db / .sqlite)" SecSqlite
   SetOutPath "$INSTDIR"
 SectionEnd
 
-Section /o "Archive Inspector (.zip / .tar.gz)" SecArchive
+Section "Archive Inspector (.zip / .tar.gz)" SecArchive
   SetOutPath "$INSTDIR\plugins\archive-inspector"
   File "..\..\..\..\..\official-plugins\archive-inspector\manifest.json"
   File "..\..\..\..\..\official-plugins\archive-inspector\plugin.js"
@@ -818,7 +818,7 @@ Section /o "Archive Inspector (.zip / .tar.gz)" SecArchive
   SetOutPath "$INSTDIR"
 SectionEnd
 
-Section /o "HTTP / REST Scratchpad (.http)" SecHttp
+Section "HTTP / REST Scratchpad (.http)" SecHttp
   SetOutPath "$INSTDIR\plugins\http-scratchpad"
   File "..\..\..\..\..\official-plugins\http-scratchpad\manifest.json"
   File "..\..\..\..\..\official-plugins\http-scratchpad\plugin.js"
@@ -1076,4 +1076,5 @@ Function CreateOrUpdateDesktopShortcut
   CreateShortcut "$DESKTOP\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
   !insertmacro SetLnkAppUserModelId "$DESKTOP\${PRODUCTNAME}.lnk"
 FunctionEnd
+
 

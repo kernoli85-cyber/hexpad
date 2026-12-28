@@ -1,3 +1,4 @@
+import { runSnipOverlayMode } from "./v260";
 import { ENCODING_OPTIONS, EOL_OPTIONS, openEncodingPopup, openEolPopup, closeStatusPopup, openDiffStudio, initSnippetsManager, type V151Snippet } from "./v151";
 import { LargeFileController, LiveLogTailController, renderHexValueInspector, humanSize, type LargeOpenResult } from "./v160";
 import { invoke } from "@tauri-apps/api/core";
@@ -6031,6 +6032,7 @@ document.getElementById("set-theme-editor")?.addEventListener("click", () => {
 /* ---------- boot ---------- */
 
 (async function boot() {
+  if (window.location.hash === "#snip-overlay") { await runSnipOverlayMode(); return; }
   try {
     settings = { ...DEFAULTS, ...(await invoke<AppSettings>("load_settings")) };
   } catch { /* defaults */ }

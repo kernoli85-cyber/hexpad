@@ -1,3 +1,4 @@
+import { startScreenSnip } from "./v260";
 import { t, currentLang } from "./i18n";
 import { pluginT } from "./plugin-i18n";
 // HexPad v2.3.0 — Modular Plugin Manager & Dynamic Plugin Runtime
@@ -444,6 +445,7 @@ async function loadSinglePlugin(info: InstalledPluginInfo): Promise<void> {
       if (!resp.ok) throw new Error(`Asset not found: ${filename}`);
       return await resp.text();
     },
+    captureScreenRegion: () => startScreenSnip(),
     pickFile: async (title: string, filters: [string, string[]][], save = false, defaultName?: string) => {
       if (!isTauri()) return null;
       return await invoke<string | null>("plugin_file_dialog", {
