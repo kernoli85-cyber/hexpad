@@ -162,7 +162,7 @@ interface Doc {
   fsTimer?: ReturnType<typeof setTimeout>; gridTimer?: ReturnType<typeof setTimeout>;
   backupTimer?: ReturnType<typeof setTimeout>; bytesTimer?: ReturnType<typeof setTimeout>;
   compWrap: Compartment; compTab: Compartment; compFont: Compartment;
-  compLang: Compartment; compTheme: Compartment;
+  compLang: Compartment; compTheme: Compartment; compDir: Compartment; textDir: "ltr" | "rtl";
   root: HTMLDivElement; editor: EditorView; richEl: HTMLDivElement; formatBar: HTMLDivElement;
   treeEl: HTMLDivElement; gridEl: HTMLDivElement; fsNotice: HTMLDivElement;
   hexPane: HTMLDivElement; hexBody: HTMLDivElement; hexNotice: HTMLDivElement; hexCursorBar?: HTMLDivElement; hexInspector?: HTMLDivElement; hexUndoBtn?: HTMLButtonElement; hexRedoBtn?: HTMLButtonElement; hexHitStat?: HTMLSpanElement;
@@ -479,6 +479,7 @@ function makeEditor(doc: Doc, parent: HTMLElement, initial: string) {
   doc.compFont = new Compartment();
   doc.compLang = new Compartment();
   doc.compTheme = new Compartment();
+  doc.compDir = new Compartment();
   doc.compGit = new Compartment();
   doc.compDiskDiff = new Compartment();
   doc.editor = new EditorView({
@@ -569,6 +570,10 @@ function makeEditor(doc: Doc, parent: HTMLElement, initial: string) {
       doc.compFont.of(EditorView.theme({ "&": { fontSize: `${13 * doc.zoom}px` } })),
       doc.compLang.of(langFor(doc.name)),
       doc.compTheme.of(cmThemeExt()),
+      doc.compDir.of([
+        EditorView.editorAttributes.of({ dir: doc.textDir || "ltr" }),
+        EditorView.contentAttributes.of({ dir: doc.textDir || "ltr" }),
+      ]),
       EditorView.updateListener.of(u => {
         if (u.docChanged) { if (isSplitLiveDiff() && groups.length > 1) refreshSplitSync();
           remapStops(doc, u);
@@ -1494,6 +1499,10 @@ function setZoom(doc: Doc, z: number) {
     effects: doc.compFont.reconfigure(EditorView.theme({ "&": { fontSize: `${13 * doc.zoom}px` } })),
   });
   doc.richEl.style.fontSize = `${14 * doc.zoom}px`;
+  doc.richEl.addEventListener("contextmenu", e => {
+    e.preventDefault();
+    openEditorContextMenu(doc, e.clientX, e.clientY);
+  });
   updateStatus();
 }
 function zoomBy(f: number) { const d = activeDoc(); if (d) setZoom(d, d.zoom * f); }
@@ -1559,6 +1568,13 @@ function syncHexToText(doc: Doc) {
   try {
     doc.editor.dispatch({ changes: { from: 0, to: doc.editor.state.doc.length, insert: decoded } });
     doc.byteLen = all.length;
+    if (doc.viewMode === "rich") {
+      const prevScroll = doc.richEl.scrollTop;
+      doc.richEl.innerHTML = renderRich(doc);
+      doc.richTouched = false;
+      hydrateRichDom(doc);
+      doc.richEl.scrollTop = prevScroll;
+    }
     markDirty(doc);
     scheduleStatus();
   } finally {
@@ -1597,6 +1613,171 @@ function syncTextSelectionToHex(doc: Doc) {
   scheduleHexRender(doc);
 }
 
+function mapRichSelectionToSourceRange(
+  sourceTxt: string,
+  richFullText: string,
+  richStart: number,
+  richEnd: number,
+  selectedText: string,
+): [number, number] {
+  if (!sourceTxt.length) return [0, 0];
+  const ratio = richStart / Math.max(1, richFullText.length);
+  const approxPos = Math.round(ratio * sourceTxt.length);
+
+  const findClosest = (needle: string): number => {
+    if (!needle) return -1;
+    let best = -1;
+    let bestDist = Infinity;
+    let idx = sourceTxt.indexOf(needle, 0);
+    while (idx !== -1) {
+      const dist = Math.abs(idx - approxPos);
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = idx;
+      }
+      idx = sourceTxt.indexOf(needle, idx + 1);
+    }
+    return best;
+  };
+
+  if (selectedText.length > 0) {
+    const exact = findClosest(selectedText);
+    if (exact !== -1) return [exact, exact + selectedText.length];
+    const trimmed = selectedText.trim();
+    if (trimmed.length > 0) {
+      const trIdx = findClosest(trimmed);
+      if (trIdx !== -1) return [trIdx, trIdx + trimmed.length];
+      // Multi-line or inline-formatted selection: match first & last non-empty tokens
+      const tokens = trimmed.split(/\s+/).filter(Boolean);
+      if (tokens.length >= 2) {
+        const firstIdx = findClosest(tokens[0]);
+        if (firstIdx !== -1) {
+          const lastTok = tokens[tokens.length - 1];
+          const lastIdx = sourceTxt.indexOf(lastTok, firstIdx);
+          if (lastIdx !== -1) return [firstIdx, lastIdx + lastTok.length];
+          return [firstIdx, firstIdx + tokens[0].length];
+        }
+      }
+    }
+    const lenRatio = Math.max(1, Math.round(((richEnd - richStart) / Math.max(1, richFullText.length)) * sourceTxt.length));
+    const clamped = clamp(approxPos, 0, Math.max(0, sourceTxt.length - 1));
+    return [clamped, clamp(clamped + lenRatio, clamped, sourceTxt.length)];
+  }
+
+  // Caret-only: anchor on surrounding words in richFullText
+  const before = richFullText.slice(Math.max(0, richStart - 16), richStart);
+  const after = richFullText.slice(richStart, Math.min(richFullText.length, richStart + 16));
+  const ctx = (before + after).trim();
+  if (ctx.length >= 3) {
+    const idx = findClosest(ctx);
+    if (idx !== -1) {
+      const leadTrim = (before + after).length - (before + after).trimStart().length;
+      const pos = clamp(idx + Math.max(0, before.length - leadTrim), 0, sourceTxt.length);
+      return [pos, pos];
+    }
+  }
+  const pos = clamp(approxPos, 0, sourceTxt.length);
+  return [pos, pos];
+}
+
+function selectTextInRichDom(richEl: HTMLElement, sourceTxt: string, cFrom: number, cTo: number) {
+  const richFull = richEl.textContent ?? "";
+  if (!richFull.length) return;
+  const rawSlice = sourceTxt.slice(cFrom, Math.max(cFrom + 1, cTo));
+  // Strip basic markdown syntax tokens to match rendered text
+  const cleanNeedle = rawSlice.replace(/[*_`#~\[\]]+/g, "");
+  const ratio = cFrom / Math.max(1, sourceTxt.length);
+  const approxPos = Math.round(ratio * richFull.length);
+
+  let targetStart = clamp(approxPos, 0, Math.max(0, richFull.length - 1));
+  let targetEnd = clamp(targetStart + Math.max(1, cleanNeedle.length), targetStart, richFull.length);
+
+  const probe = cleanNeedle.length > 0 ? cleanNeedle : rawSlice;
+  if (probe.length > 0) {
+    let best = -1;
+    let bestDist = Infinity;
+    let idx = richFull.indexOf(probe, 0);
+    while (idx !== -1) {
+      const dist = Math.abs(idx - approxPos);
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = idx;
+      }
+      idx = richFull.indexOf(probe, idx + 1);
+    }
+    if (best !== -1) {
+      targetStart = best;
+      targetEnd = clamp(best + probe.length, best, richFull.length);
+    }
+  }
+
+  const walker = document.createTreeWalker(richEl, NodeFilter.SHOW_TEXT);
+  let pos = 0;
+  let startNode: Node | null = null, startOff = 0;
+  let endNode: Node | null = null, endOff = 0;
+  let node: Node | null;
+  while ((node = walker.nextNode())) {
+    const len = node.textContent?.length ?? 0;
+    if (!startNode && pos + len >= targetStart) {
+      startNode = node;
+      startOff = clamp(targetStart - pos, 0, len);
+    }
+    if (pos + len >= targetEnd) {
+      endNode = node;
+      endOff = clamp(targetEnd - pos, 0, len);
+      break;
+    }
+    pos += len;
+  }
+  if (!startNode) return;
+  if (!endNode) {
+    endNode = startNode;
+    endOff = startOff;
+  }
+  const range = document.createRange();
+  range.setStart(startNode, startOff);
+  range.setEnd(endNode, endOff);
+  const sel = window.getSelection();
+  if (sel) {
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }
+  const parentEl = startNode.parentElement;
+  if (parentEl && typeof parentEl.scrollIntoView === "function") {
+    parentEl.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+}
+
+function syncRichSelectionToHex(doc: Doc) {
+  if (doc.viewMode !== "rich" || !doc.showHex || doc.hex.syncGuard) return;
+  const h = doc.hex;
+  if (!h.total) return;
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0) return;
+  if (!doc.richEl.contains(sel.anchorNode)) return;
+
+  const range = sel.getRangeAt(0);
+  const preRange = document.createRange();
+  preRange.selectNodeContents(doc.richEl);
+  preRange.setEnd(range.startContainer, range.startOffset);
+  const richStart = preRange.toString().length;
+  const selectedText = sel.toString();
+  const richEnd = richStart + selectedText.length;
+  const richFullText = doc.richEl.textContent ?? "";
+
+  const txt = getText(doc);
+  if (txt.length > 2 * 1024 * 1024) return;
+  const [cFrom, cTo] = mapRichSelectionToSourceRange(txt, richFullText, richStart, richEnd, selectedText);
+  const [bFrom, bTo] = charRangeToByteRange(txt, cFrom, cTo);
+  const clampedFrom = clamp(bFrom, 0, Math.max(0, h.total - 1));
+  const clampedEnd = bTo > bFrom ? clamp(bTo - 1, clampedFrom, Math.max(0, h.total - 1)) : clampedFrom;
+  h.sel = clampedFrom;
+  h.selStart = clampedFrom;
+  h.selEnd = clampedEnd;
+  hexEnsureVisible(doc, Math.floor(clampedFrom / 16));
+  scheduleHexRender(doc);
+}
+
 function syncHexSelectionToText(doc: Doc) {
   const h = doc.hex;
   const rng = hexSelectionRange(h);
@@ -1610,6 +1791,9 @@ function syncHexSelectionToText(doc: Doc) {
       selection: { anchor: cFrom, head: cTo },
       effects: EditorView.scrollIntoView(cFrom),
     });
+    if (doc.viewMode === "rich") {
+      selectTextInRichDom(doc.richEl, txt, cFrom, cTo);
+    }
   } finally {
     h.syncGuard = false;
   }
@@ -2165,6 +2349,7 @@ function syncRichToSource(doc: Doc) {
   try { md = td.turndown(doc.richEl.innerHTML); } catch { return; }
   if (md !== getText(doc)) {
     setText(doc, md);
+    if (doc.showHex) syncTextToHex(doc);
     markDirty(doc);
     updateStatus();
   }
@@ -3134,6 +3319,10 @@ function setViewMode(doc: Doc, mode: ViewMode) {
     hydrateRichDom(doc);
     buildFormatBar(doc);
     doc.formatBar.classList.remove("hidden");
+    doc.richEl.dir = doc.textDir;
+    doc.richEl.style.direction = doc.textDir;
+    doc.richEl.style.textAlign = doc.textDir === "rtl" ? "right" : "";
+    doc.richEl.classList.toggle("hexpad-rtl", doc.textDir === "rtl");
     doc.richEl.classList.remove("hidden");
     doc.richEl.scrollTop = frac * Math.max(1, doc.richEl.scrollHeight - doc.richEl.clientHeight);
     if (doc.format === "markdown") doc.richEl.focus();
@@ -3169,6 +3358,66 @@ function toggleWrap() {
   d.wordWrap = !d.wordWrap;
   d.editor.dispatch({ effects: d.compWrap.reconfigure(d.wordWrap ? EditorView.lineWrapping : []) });
   updateToolbar();
+}
+
+function setDocTextDir(doc: Doc, dir: "ltr" | "rtl") {
+  doc.textDir = dir;
+  doc.editor.dispatch({
+    effects: doc.compDir.reconfigure([
+      EditorView.editorAttributes.of({ dir }),
+      EditorView.contentAttributes.of({ dir }),
+    ]),
+  });
+  doc.editor.dom.setAttribute("dir", dir);
+  doc.editor.dom.classList.toggle("hexpad-rtl", dir === "rtl");
+  if (doc.richEl) {
+    doc.richEl.dir = dir;
+    doc.richEl.style.direction = dir;
+    doc.richEl.style.textAlign = dir === "rtl" ? "right" : "";
+    doc.richEl.classList.toggle("hexpad-rtl", dir === "rtl");
+  }
+}
+
+function openEditorContextMenu(doc: Doc, clientX: number, clientY: number) {
+  closeMenus();
+  const entries: MenuEntry[] = [
+    { id: "ctx.undo", label: t("Undo"), accel: "Ctrl+Z", action: doUndo },
+    { id: "ctx.redo", label: t("Redo"), accel: "Ctrl+Y", action: doRedo },
+    { sep: true },
+    { id: "ctx.cut", label: t("Cut"), accel: "Ctrl+X", action: doCut },
+    { id: "ctx.copy", label: t("Copy"), accel: "Ctrl+C", action: doCopy },
+    { id: "ctx.paste", label: t("Paste"), accel: "Ctrl+V", action: doPaste },
+    { id: "ctx.selectAll", label: t("Select All"), accel: "Ctrl+A", action: doSelectAll },
+    { sep: true },
+    {
+      label: t("Writing Direction"),
+      children: [
+        {
+          id: "ctx.dir.ltr",
+          label: t("Left-to-Right (LTR)"),
+          checked: () => doc.textDir !== "rtl",
+          action: () => setDocTextDir(doc, "ltr"),
+        },
+        {
+          id: "ctx.dir.rtl",
+          label: t("Right-to-Left (RTL)"),
+          checked: () => doc.textDir === "rtl",
+          action: () => setDocTextDir(doc, "rtl"),
+        },
+      ],
+    },
+  ];
+  const dd = buildDropdownEl(entries);
+  dd.style.position = "fixed";
+  dd.style.zIndex = "10000";
+  document.body.appendChild(dd);
+  const rect = dd.getBoundingClientRect();
+  const x = Math.min(clientX, Math.max(8, window.innerWidth - rect.width - 8));
+  const y = Math.min(clientY, Math.max(8, window.innerHeight - rect.height - 8));
+  dd.style.left = `${Math.max(8, x)}px`;
+  dd.style.top = `${Math.max(8, y)}px`;
+  openDropdown = dd;
+  openDropdownWrap = null;
 }
 
 /* ---------- document lifecycle ---------- */
@@ -3268,7 +3517,7 @@ function createDoc(p?: FilePayload, opts?: { id?: number; group?: number; scratc
     wordWrap: settings.wordWrap,
     jsonMap: null,
     jsonOpen: new Map<string, boolean>(),
-    compWrap: null!, compTab: null!, compFont: null!, compLang: null!, compTheme: null!,
+    compWrap: null!, compTab: null!, compFont: null!, compLang: null!, compTheme: null!, compDir: null!, textDir: "ltr",
     root: null!, editor: null!, richEl: null!, formatBar: null!,
     treeEl: null!, gridEl: null!, fsNotice: null!,
     hexPane: null!, hexBody: null!, hexNotice: null!, hexGoto: null!, hexStat: null!,
@@ -3320,6 +3569,10 @@ function createDoc(p?: FilePayload, opts?: { id?: number; group?: number; scratc
   }, { passive: false });
 
   makeEditor(doc, sourceView, p?.text ?? "");
+  sourceView.addEventListener("contextmenu", e => {
+    e.preventDefault();
+    openEditorContextMenu(doc, e.clientX, e.clientY);
+  });
   requestLazyLang(doc);
   syncExtras(doc);
 
@@ -3591,8 +3844,26 @@ function createDoc(p?: FilePayload, opts?: { id?: number; group?: number; scratc
 
   doc.root.append(mainPane, hexDiv, doc.hexPane);
 
-  /* rich view events */
-  doc.richEl.addEventListener("input", () => { doc.richTouched = true; markDirty(doc); scheduleStatus(); });
+  /* rich view events (v2.6.2: coupled live Dual-Hex edit + selection sync) */
+  let richHexTimer: ReturnType<typeof setTimeout> | null = null;
+  doc.richEl.addEventListener("input", () => {
+    doc.richTouched = true;
+    markDirty(doc);
+    scheduleStatus();
+    if (doc.showHex && doc.format === "markdown") {
+      if (richHexTimer) clearTimeout(richHexTimer);
+      richHexTimer = setTimeout(() => {
+        syncRichToSource(doc);
+        syncRichSelectionToHex(doc);
+      }, 60);
+    }
+  });
+  doc.richEl.addEventListener("mouseup", () => {
+    if (doc.showHex) syncRichSelectionToHex(doc);
+  });
+  doc.richEl.addEventListener("keyup", () => {
+    if (doc.showHex) syncRichSelectionToHex(doc);
+  });
   doc.richEl.addEventListener("blur", () => syncRichToSource(doc));
   doc.richEl.addEventListener("paste", e => {
     e.preventDefault();
@@ -3617,7 +3888,7 @@ function createDoc(p?: FilePayload, opts?: { id?: number; group?: number; scratc
     updateHexSb(doc);
     scheduleHexRender(doc);
     if (!h.syncGuard) {
-      const sc = doc.editor.dom.querySelector(".cm-scroller") as HTMLElement | null;
+      const sc = (doc.viewMode === "rich" ? doc.richEl : doc.editor.dom.querySelector(".cm-scroller")) as HTMLElement | null;
       const hm = hexMaxScroll(doc);
       if (sc && hm > 0) {
         h.syncGuard = true;
@@ -4904,10 +5175,12 @@ async function tryQuit() {
   }
 }
 
-getCurrentWindow().onCloseRequested(async event => {
-  event.preventDefault();
-  await tryQuit();
-});
+if (!window.location.hash.startsWith("#snip-overlay") && getCurrentWindow().label === "main") {
+  getCurrentWindow().onCloseRequested(async event => {
+    event.preventDefault();
+    await tryQuit();
+  });
+}
 
 async function toggleSidebarUI() {
   if (!sidebarVisible() && !sidebarRoot()) {
@@ -5446,6 +5719,10 @@ function menus(): [string, MenuEntry[]][] {
         { id: "edit.trimTrailing", label: t("Trim Trailing Whitespace"), action: () => runActiveLineTool("trimTrailing"), enabled: () => !!activeDoc() },
       ] },
       { label: t("Format JSON"), action: formatJson, enabled: () => activeDoc()?.format === "json" },
+      { label: t("Writing Direction"), children: [
+        { id: "edit.dir.ltr", label: t("Left-to-Right (LTR)"), checked: () => (activeDoc()?.textDir ?? "ltr") !== "rtl", enabled: () => !!activeDoc(), action: () => { const d = activeDoc(); if (d) setDocTextDir(d, "ltr"); } },
+        { id: "edit.dir.rtl", label: t("Right-to-Left (RTL)"), checked: () => activeDoc()?.textDir === "rtl", enabled: () => !!activeDoc(), action: () => { const d = activeDoc(); if (d) setDocTextDir(d, "rtl"); } },
+      ] },
       ...(() => {
         const items = getPluginMenuItems("edit");
         return items.length ? [{ sep: true } as MenuEntry, ...items.map(it => ({ id: it.id, label: it.label, accel: it.accel, action: it.action }))] : [];
@@ -5523,7 +5800,7 @@ function menus(): [string, MenuEntry[]][] {
       })() },
       ...(() => {
         const items = getPluginMenuItems("tools");
-        return items.length ? [{ sep: true } as MenuEntry, ...items.map(it => ({ id: it.id, label: it.label, accel: it.accel, action: it.action }))] : [];
+        return items.length ? [{ sep: true } as MenuEntry, ...items.map(it => ({ id: it.id, label: it.label, accel: it.accel, action: it.action })), { sep: true } as MenuEntry] : [];
       })(),
       { id: "tools.macros", label: t("Macro Recorder…"), action: openMacroModal },
       { id: "tools.macroRec", label: t("Start / Stop Macro Recording"), accel: accelOf("tools.macroRec") ?? undefined, action: () => { const on = toggleMacroRecordingQuick(); showV200Toast(on ? t("Macro recording started") : t("Macro recording stopped")); } },
@@ -5577,13 +5854,34 @@ function closeMenus() {
   openedByHover = false;
 }
 
+function dedupeMenuEntries(entries: MenuEntry[]): MenuEntry[] {
+  const seenIds = new Set<string>();
+  const seenLabels = new Set<string>();
+  const out: MenuEntry[] = [];
+  for (const en of entries) {
+    if (en.sep) {
+      if (out.length > 0 && !out[out.length - 1].sep) out.push(en);
+      continue;
+    }
+    const rawLabel = typeof en.label === "function" ? en.label() : (en.label ?? "");
+    const normLabel = rawLabel.replace(/^[\p{Emoji}\p{Extended_Pictographic}\u200D\uFE0F\s]+/u, "").trim().toLowerCase();
+    if (en.id && seenIds.has(en.id)) continue;
+    if (normLabel && seenLabels.has(normLabel)) continue;
+    if (en.id) seenIds.add(en.id);
+    if (normLabel) seenLabels.add(normLabel);
+    out.push(en);
+  }
+  while (out.length > 0 && out[out.length - 1].sep) out.pop();
+  return out;
+}
+
 function buildDropdownEl(entries: MenuEntry[], isSub = false): HTMLDivElement {
   const dd = document.createElement("div");
   dd.className = "dropdown" + (isSub ? " submenu" : "");
   let activeSub: HTMLElement | null = null;
   const closeSub = () => { activeSub?.remove(); activeSub = null; };
 
-  for (const en of entries) {
+  for (const en of dedupeMenuEntries(entries)) {
     if (en.sep) {
       const s = document.createElement("div");
       s.className = "dd-sep";
@@ -6037,7 +6335,7 @@ document.getElementById("set-theme-editor")?.addEventListener("click", () => {
 /* ---------- boot ---------- */
 
 (async function boot() {
-  if (window.location.hash === "#snip-overlay") { await runSnipOverlayMode(); return; }
+  if (window.location.hash.startsWith("#snip-overlay")) { await runSnipOverlayMode(); return; }
   try {
     settings = { ...DEFAULTS, ...(await invoke<AppSettings>("load_settings")) };
   } catch { /* defaults */ }

@@ -411,10 +411,10 @@ mod tests {
 
     #[test]
     fn parse_blame_sample() {
-        let sample = "fa9314c1234567890abcdef1234567890abcdef1 1 1 1\nauthor Demo User\nauthor-time 1798329600\nsummary Release v2.0.0\n\tconst x = 1;\n";
+        let sample = "fa9314c1234567890abcdef1234567890abcdef1 1 1 1\nauthor Alex Rivera\nauthor-time 1798329600\nsummary Release v2.0.0\n\tconst x = 1;\n";
         let b = parse_blame_porcelain(sample).unwrap();
         assert_eq!(b.hash, "fa9314c1");
-        assert_eq!(b.author, "Demo User");
+        assert_eq!(b.author, "Alex Rivera");
         assert_eq!(b.date, "2026-12-27");
         assert_eq!(b.summary, "Release v2.0.0");
     }

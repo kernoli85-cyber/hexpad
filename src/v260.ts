@@ -1,26 +1,31 @@
 /* ============================================================================
- * HexPad v2.6.0 — Cross-Platform RAM-Only Screen Snipping Overlay
- * - Zero disk writes: full monitor capture & region crop live 100% in RAM
- * - Frameless fullscreen WebviewWindow with crosshair, live WxH badge & Esc cancel
+ * HexPad v2.6.2 — Cross-Platform Multi-Monitor RAM-Only Screen Snipping
+ * - Zero disk writes: all monitor captures & lossless region crop live 100% in RAM
+ * - One frameless overlay window per monitor (supports negative coords & mixed DPI)
+ * - Raw binary PNG IPC via tauri::ipc::Response (zero giant Base64 JSON transfers)
+ * - Safe lifecycle: closing overlays NEVER triggers main app exit
  * ============================================================================ */
 
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
-import { emit, listen } from "@tauri-apps/api/event";
+import { listen } from "@tauri-apps/api/event";
 import { pluginT } from "./plugin-i18n";
 
-export interface ScreenCapturePayload {
+export interface SnipMonitorMeta {
+  index: number;
+  name: string;
+  x: number;
+  y: number;
   width: number;
   height: number;
-  monitor_name: string;
-  base64_png: string;
+  scale_factor: number;
+  is_primary: boolean;
 }
 
 /**
- * Main-window entry point: hides HexPad briefly, captures monitor into RAM via
- * the local-ocr helper (xcap), opens the fullscreen selection overlay, and returns
- * the cropped region as a data:image/png;base64,... string (or null if cancelled).
+ * Main-window entry point: hides HexPad briefly, captures ALL monitors into Rust RAM
+ * via local-ocr (xcap), opens one frameless overlay per monitor, and returns the
+ * lossless Rust-cropped region as a data:image/png;base64,... string (or null if cancelled).
  */
 export async function startScreenSnip(): Promise<string | null> {
   const isTauri = typeof (window as any).__TAURI_INTERNALS__ !== "undefined";
@@ -29,76 +34,56 @@ export async function startScreenSnip(): Promise<string | null> {
   }
 
   const mainWin = getCurrentWindow();
-  await invoke("snip_set_result", { base64Png: null }).catch(() => {});
+  let unlisten: (() => void) | null = null;
+  let safetyTimer: ReturnType<typeof setTimeout> | null = null;
 
-  // Hide HexPad so the user can capture whatever is behind it
-  let wasHidden = false;
   try {
-    await mainWin.hide();
-    wasHidden = true;
-    await new Promise(r => setTimeout(r, 260));
-
-    const cap = await invoke<ScreenCapturePayload>("plugin_invoke_helper", {
-      pluginId: "local-ocr",
-      action: "capture_screen",
-      payload: {},
-    });
-    if (!cap || !cap.base64_png) {
-      throw new Error("Empty screen capture response");
-    }
-
-    await invoke("snip_set_buffer", { base64Png: cap.base64_png });
-
-    // Close any stale overlay window
-    const existing = await WebviewWindow.getByLabel("snip-overlay").catch(() => null);
-    if (existing) {
-      await existing.close().catch(() => {});
-      await new Promise(r => setTimeout(r, 80));
-    }
-
+    let resolveDone!: () => void;
     const donePromise = new Promise<void>(resolve => {
-      let settled = false;
-      const finish = () => {
-        if (settled) return;
-        settled = true;
-        unlistenPromise.then(u => u()).catch(() => {});
-        clearTimeout(safetyTimer);
-        resolve();
-      };
-      const unlistenPromise = listen("hexpad-snip-done", () => finish());
-      const safetyTimer = setTimeout(finish, 120_000);
-
-      const overlay = new WebviewWindow("snip-overlay", {
-        url: "index.html#snip-overlay",
-        title: "HexPad Screen Snip",
-        fullscreen: true,
-        decorations: false,
-        alwaysOnTop: true,
-        skipTaskbar: true,
-        resizable: false,
-        focus: true,
-      });
-      overlay.once("tauri://destroyed", () => finish()).catch(() => {});
-      overlay.once("tauri://error", () => finish()).catch(() => {});
+      resolveDone = resolve;
     });
+
+    unlisten = await listen("hexpad-snip-done", () => {
+      resolveDone();
+    });
+
+    safetyTimer = setTimeout(() => {
+      void invoke("snip_cancel").catch(() => {});
+      resolveDone();
+    }, 120_000);
+
+    // Captures all monitors into Rust RAM and opens one overlay per monitor
+    await invoke<SnipMonitorMeta[]>("snip_start");
 
     await donePromise;
     const cropped = await invoke<string | null>("snip_take_result").catch(() => null);
     return cropped;
   } finally {
-    if (wasHidden) {
-      try { await mainWin.show(); } catch { /* ignore */ }
-      try { await mainWin.unminimize(); } catch { /* ignore */ }
-      try { await mainWin.setFocus(); } catch { /* ignore */ }
+    if (safetyTimer) clearTimeout(safetyTimer);
+    if (unlisten) {
+      try { unlisten(); } catch { /* ignore */ }
     }
+    // Guarantee main window is always visible & focused even on error
+    try { await mainWin.show(); } catch { /* ignore */ }
+    try { await mainWin.unminimize(); } catch { /* ignore */ }
+    try { await mainWin.setFocus(); } catch { /* ignore */ }
   }
 }
 
+function parseMonitorIndexFromHash(): number {
+  const m = window.location.hash.match(/^#snip-overlay-(d+)$/);
+  return m ? Math.max(0, parseInt(m[1], 10)) : 0;
+}
+
 /**
- * Fullscreen #snip-overlay window mode: renders frozen RAM screenshot, lets the
- * user drag a selection rectangle, crops purely in RAM, and returns to main window.
+ * Per-monitor #snip-overlay-<index> window mode: fetches raw PNG bytes from Rust RAM
+ * via binary IPC, renders frozen monitor capture with crosshair, monitor badge & live
+ * W x H px dimensions, and sends only the 4 selection coordinates back to Rust for
+ * lossless RAM cropping.
  */
 export async function runSnipOverlayMode(): Promise<void> {
+  const monitorIndex = parseMonitorIndexFromHash();
+
   document.documentElement.style.cssText = "margin:0;padding:0;overflow:hidden;background:#000;width:100vw;height:100vh;";
   document.body.style.cssText = "margin:0;padding:0;overflow:hidden;background:#000;width:100vw;height:100vh;cursor:crosshair;user-select:none;";
   document.body.innerHTML = "";
@@ -110,34 +95,90 @@ export async function runSnipOverlayMode(): Promise<void> {
   const hint = document.createElement("div");
   hint.style.cssText = [
     "position:fixed;top:16px;left:50%;transform:translateX(-50%);z-index:10;",
-    "padding:7px 16px;border-radius:999px;background:rgba(18,22,28,0.86);color:#f3f6fa;",
+    "display:flex;align-items:center;gap:10px;",
+    "padding:7px 16px;border-radius:999px;background:rgba(18,22,28,0.88);color:#f3f6fa;",
     "font:500 13px/1.3 system-ui,-apple-system,Segoe UI,sans-serif;",
     "border:1px solid rgba(76,194,255,0.55);box-shadow:0 6px 24px rgba(0,0,0,0.45);pointer-events:none;",
   ].join("");
-  hint.textContent = pluginT("Drag to select region · Esc or right-click to cancel");
   document.body.appendChild(hint);
 
-  const finishAndClose = async (base64Png: string | null) => {
-    try { await invoke("snip_set_result", { base64Png }); } catch { /* ignore */ }
-    try { await emit("hexpad-snip-done", { ok: Boolean(base64Png) }); } catch { /* ignore */ }
-    try { await getCurrentWindow().close(); } catch { /* ignore */ }
+  let settled = false;
+  let objectUrl: string | null = null;
+  const cleanupUrl = () => {
+    if (objectUrl) {
+      try { URL.revokeObjectURL(objectUrl); } catch { /* ignore */ }
+      objectUrl = null;
+    }
   };
 
-  const b64 = await invoke<string | null>("snip_take_buffer").catch(() => null);
-  if (!b64) {
-    await finishAndClose(null);
+  const cancelSnip = async () => {
+    if (settled) return;
+    settled = true;
+    cleanupUrl();
+    try { await invoke("snip_cancel"); } catch { /* ignore */ }
+  };
+
+  const commitCrop = async (selX: number, selY: number, selW: number, selH: number) => {
+    if (settled) return;
+    settled = true;
+    cleanupUrl();
+    try {
+      await invoke("snip_commit_crop", {
+        monitorIndex,
+        selX,
+        selY,
+        selW,
+        selH,
+        viewW: Math.max(1, window.innerWidth),
+        viewH: Math.max(1, window.innerHeight),
+      });
+    } catch {
+      try { await invoke("snip_cancel"); } catch { /* ignore */ }
+    }
+  };
+
+  // Register cancel shortcuts immediately so Esc/right-click works even while image decodes
+  window.addEventListener("keydown", e => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      void cancelSnip();
+    }
+  });
+  window.addEventListener("contextmenu", e => {
+    e.preventDefault();
+    void cancelSnip();
+  });
+
+  const [meta, rawBytes] = await Promise.all([
+    invoke<SnipMonitorMeta>("snip_get_monitor_meta", { index: monitorIndex }).catch(() => null),
+    invoke<ArrayBuffer>("snip_get_monitor_image", { index: monitorIndex }).catch(() => null),
+  ]);
+
+  if (!meta || !rawBytes || rawBytes.byteLength === 0) {
+    await cancelSnip();
     return;
   }
+
+  const badge = document.createElement("span");
+  badge.style.cssText = "padding:2px 8px;border-radius:999px;background:rgba(76,194,255,0.2);color:#4cc2ff;font-weight:600;font-size:12px;";
+  badge.textContent = `#${meta.index + 1} ${meta.name} · ${meta.width}×${meta.height}`;
+  const hintText = document.createElement("span");
+  hintText.textContent = pluginT("Drag to select region · Esc or right-click to cancel");
+  hint.appendChild(badge);
+  hint.appendChild(hintText);
+
+  const blob = new Blob([rawBytes], { type: "image/png" });
+  objectUrl = URL.createObjectURL(blob);
 
   const img = new Image();
   await new Promise<void>((resolve, reject) => {
     img.onload = () => resolve();
-    img.onerror = () => reject(new Error("Failed to decode captured screen"));
-    img.src = b64.startsWith("data:") ? b64 : "data:image/png;base64," + b64;
+    img.onerror = () => reject(new Error("Failed to decode captured monitor image"));
+    img.src = objectUrl!;
   }).catch(async () => {
-    await finishAndClose(null);
+    await cancelSnip();
   });
-  if (!img.naturalWidth || !img.naturalHeight) return;
+  if (!img.naturalWidth || !img.naturalHeight || settled) return;
 
   const ctx = canvas.getContext("2d")!;
   let dragging = false;
@@ -199,20 +240,9 @@ export async function runSnipOverlayMode(): Promise<void> {
   window.addEventListener("resize", syncSize);
   syncSize();
 
-  window.addEventListener("keydown", e => {
-    if (e.key === "Escape") {
-      e.preventDefault();
-      void finishAndClose(null);
-    }
-  });
-  window.addEventListener("contextmenu", e => {
-    e.preventDefault();
-    void finishAndClose(null);
-  });
-
   canvas.addEventListener("mousedown", e => {
     if (e.button !== 0) {
-      void finishAndClose(null);
+      void cancelSnip();
       return;
     }
     dragging = true;
@@ -241,20 +271,6 @@ export async function runSnipOverlayMode(): Promise<void> {
       draw();
       return;
     }
-    // Crop directly from full-resolution in-memory Image -> offscreen Canvas -> Base64 PNG (0 disk writes!)
-    const scaleX = img.naturalWidth / Math.max(1, window.innerWidth);
-    const scaleY = img.naturalHeight / Math.max(1, window.innerHeight);
-    const ix = Math.max(0, Math.round(Math.min(sx, cx) * scaleX));
-    const iy = Math.max(0, Math.round(Math.min(sy, cy) * scaleY));
-    const iw = Math.min(img.naturalWidth - ix, Math.max(4, Math.round(vw * scaleX)));
-    const ih = Math.min(img.naturalHeight - iy, Math.max(4, Math.round(vh * scaleY)));
-
-    const off = document.createElement("canvas");
-    off.width = iw;
-    off.height = ih;
-    const octx = off.getContext("2d")!;
-    octx.drawImage(img, ix, iy, iw, ih, 0, 0, iw, ih);
-    const dataUrl = off.toDataURL("image/png");
-    void finishAndClose(dataUrl);
+    void commitCrop(Math.min(sx, cx), Math.min(sy, cy), vw, vh);
   });
 }

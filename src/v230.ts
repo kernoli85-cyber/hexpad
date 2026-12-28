@@ -155,15 +155,26 @@ export function v230PaletteItems(): { label: string; run: () => void }[] {
   return out;
 }
 
+function normalizeMenuLabel(label: string): string {
+  return label.replace(/^[\p{Emoji}\p{Extended_Pictographic}\u200D\uFE0F\s]+/u, "").trim().toLowerCase();
+}
+
 export function getPluginMenuItems(menu: PluginMenuTarget): { id: string; label: string; accel?: string; action: () => void; order: number }[] {
   const out: { id: string; label: string; accel?: string; action: () => void; order: number }[] = [];
+  const seenIds = new Set<string>();
+  const seenLabels = new Set<string>();
   for (const rec of loadedPlugins.values()) {
     for (const item of rec.menuItems) {
       if (item.menu !== menu) continue;
+      const id = `plugin.${rec.info.id}.${item.id}`;
       const baseLabel = item.labelKey ? pluginT(item.labelKey, item.label || item.labelKey) : pluginT(item.label || item.id);
       const label = item.icon ? `${item.icon} ${baseLabel}` : baseLabel;
+      const norm = normalizeMenuLabel(label);
+      if (seenIds.has(id) || (norm && seenLabels.has(norm))) continue;
+      seenIds.add(id);
+      if (norm) seenLabels.add(norm);
       out.push({
-        id: `plugin.${rec.info.id}.${item.id}`,
+        id,
         label,
         accel: item.shortcut,
         action: item.onClick,
@@ -405,7 +416,9 @@ async function loadSinglePlugin(info: InstalledPluginInfo): Promise<void> {
     },
     registerMenuItem: (def: PluginMenuItemDef) => {
       if (!def || !def.id || !def.menu || typeof def.onClick !== "function") return;
-      rec.menuItems.push(def);
+      const existingIdx = rec.menuItems.findIndex(m => m.menu === def.menu && m.id === def.id);
+      if (existingIdx >= 0) rec.menuItems[existingIdx] = def;
+      else rec.menuItems.push(def);
     },
     registerToolbarButton: (def: PluginToolbarButtonDef) => {
       if (!def || !def.id || typeof def.onClick !== "function") return;

@@ -774,39 +774,384 @@ pub fn plugin_file_dialog(
 }
 
 
-/* ---------- v2.6.0 RAM-Only Screen Snip Buffer (Zero Disk Writes) ---------- */
+/* ---------- v2.6.2 Cross-Platform Multi-Monitor RAM-Only Snipping (Zero Disk Writes) ---------- */
 
-static SNIP_CAPTURE_BUF: std::sync::OnceLock<std::sync::Mutex<Option<String>>> = std::sync::OnceLock::new();
-static SNIP_RESULT_BUF: std::sync::OnceLock<std::sync::Mutex<Option<String>>> = std::sync::OnceLock::new();
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SnipMonitorMeta {
+    pub index: usize,
+    pub name: String,
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub scale_factor: f32,
+    pub is_primary: bool,
+}
 
-#[tauri::command]
-pub fn snip_set_buffer(base64_png: Option<String>) -> Result<bool, String> {
-    let lock = SNIP_CAPTURE_BUF.get_or_init(|| std::sync::Mutex::new(None));
-    let mut g = lock.lock().map_err(|_| "Snip buffer lock poisoned".to_string())?;
-    *g = base64_png;
-    Ok(true)
+#[derive(Debug, Clone)]
+pub struct SnipMonitorFrame {
+    pub meta: SnipMonitorMeta,
+    pub png_bytes: Vec<u8>,
+}
+
+#[derive(Default)]
+struct SnipSession {
+    frames: Vec<SnipMonitorFrame>,
+    result_data_url: Option<String>,
+}
+
+static SNIP_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static SNIP_SESSION: std::sync::OnceLock<std::sync::Mutex<SnipSession>> = std::sync::OnceLock::new();
+
+fn snip_session_lock() -> &'static std::sync::Mutex<SnipSession> {
+    SNIP_SESSION.get_or_init(|| std::sync::Mutex::new(SnipSession::default()))
+}
+
+pub fn is_snip_active() -> bool {
+    SNIP_ACTIVE.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Pure coordinate mapping from overlay CSS viewport selection to physical monitor image pixels.
+pub fn map_overlay_selection_to_pixels(
+    sel_x: f64,
+    sel_y: f64,
+    sel_w: f64,
+    sel_h: f64,
+    view_w: f64,
+    view_h: f64,
+    img_w: u32,
+    img_h: u32,
+) -> Result<(u32, u32, u32, u32), String> {
+    if img_w == 0 || img_h == 0 {
+        return Err("Captured monitor image is empty".to_string());
+    }
+    if view_w <= 0.0 || view_h <= 0.0 {
+        return Err("Overlay viewport dimensions are invalid".to_string());
+    }
+    let scale_x = (img_w as f64) / view_w;
+    let scale_y = (img_h as f64) / view_h;
+    let px = (sel_x.max(0.0) * scale_x).round() as u32;
+    let py = (sel_y.max(0.0) * scale_y).round() as u32;
+    let cx = px.min(img_w.saturating_sub(1));
+    let cy = py.min(img_h.saturating_sub(1));
+    let raw_w = (sel_w.max(1.0) * scale_x).round().max(1.0) as u32;
+    let raw_h = (sel_h.max(1.0) * scale_y).round().max(1.0) as u32;
+    let cw = raw_w.min(img_w.saturating_sub(cx)).max(1);
+    let ch = raw_h.min(img_h.saturating_sub(cy)).max(1);
+    Ok((cx, cy, cw, ch))
+}
+
+fn close_all_snip_overlays(app: &tauri::AppHandle) {
+    use tauri::Manager;
+    let windows: Vec<(String, tauri::WebviewWindow)> = app
+        .webview_windows()
+        .into_iter()
+        .filter(|(label, _)| label == "snip-overlay" || label.starts_with("snip-overlay-"))
+        .collect();
+    for (_label, win) in windows {
+        let _ = win.destroy();
+    }
+}
+
+fn restore_main_window(app: &tauri::AppHandle) {
+    use tauri::Manager;
+    if let Some(main) = app.get_webview_window("main") {
+        let _ = main.show();
+        let _ = main.unminimize();
+        let _ = main.set_focus();
+    }
+}
+
+fn clear_snip_frames_in_ram() {
+    if let Ok(mut g) = snip_session_lock().lock() {
+        g.frames.clear();
+    }
 }
 
 #[tauri::command]
-pub fn snip_take_buffer() -> Result<Option<String>, String> {
-    let lock = SNIP_CAPTURE_BUF.get_or_init(|| std::sync::Mutex::new(None));
-    let mut g = lock.lock().map_err(|_| "Snip buffer lock poisoned".to_string())?;
-    Ok(g.take())
+pub async fn snip_start(app: tauri::AppHandle) -> Result<Vec<SnipMonitorMeta>, String> {
+
+    SNIP_ACTIVE.store(true, std::sync::atomic::Ordering::SeqCst);
+    close_all_snip_overlays(&app);
+    if let Ok(mut g) = snip_session_lock().lock() {
+        g.frames.clear();
+        g.result_data_url = None;
+    }
+
+    // v2.6.2: Keep HexPad main window open/visible; overlays sit always-on-top across all monitors.
+    // Capture all monitors in a blocking worker thread so the UI event loop stays responsive.
+    let cap_res = tauri::async_runtime::spawn_blocking(|| {
+        plugin_invoke_helper(
+            "local-ocr".to_string(),
+            "capture_all_screens".to_string(),
+            serde_json::json!({}),
+        )
+    })
+    .await
+    .map_err(|e| format!("Screen capture worker failed: {e}"))
+    .and_then(|r| r);
+
+    let cap_val = match cap_res {
+        Ok(v) => v,
+        Err(e) => {
+            SNIP_ACTIVE.store(false, std::sync::atomic::Ordering::SeqCst);
+            restore_main_window(&app);
+            return Err(e);
+        }
+    };
+
+    let monitors_arr = match cap_val.get("monitors").and_then(|v| v.as_array()) {
+        Some(arr) if !arr.is_empty() => arr,
+        _ => {
+            SNIP_ACTIVE.store(false, std::sync::atomic::Ordering::SeqCst);
+            restore_main_window(&app);
+            return Err("No monitors returned from screen capture".to_string());
+        }
+    };
+
+    let mut frames: Vec<SnipMonitorFrame> = Vec::with_capacity(monitors_arr.len());
+    for (idx, item) in monitors_arr.iter().enumerate() {
+        let b64 = match item.get("base64_png").and_then(|v| v.as_str()) {
+            Some(s) if !s.is_empty() => s,
+            _ => continue,
+        };
+        let png_bytes = match base64::engine::general_purpose::STANDARD.decode(b64.trim()) {
+            Ok(b) if !b.is_empty() => b,
+            _ => continue,
+        };
+        let meta = SnipMonitorMeta {
+            index: frames.len(),
+            name: item
+                .get("name")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| format!("Display {}", idx + 1)),
+            x: item.get("x").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
+            y: item.get("y").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
+            width: item.get("width").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
+            height: item.get("height").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
+            scale_factor: item
+                .get("scale_factor")
+                .and_then(|v| v.as_f64())
+                .map(|f| if f > 0.0 { f as f32 } else { 1.0 })
+                .unwrap_or(1.0),
+            is_primary: item
+                .get("is_primary")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(idx == 0),
+        };
+        if meta.width == 0 || meta.height == 0 {
+            continue;
+        }
+        frames.push(SnipMonitorFrame { meta, png_bytes });
+    }
+
+    if frames.is_empty() {
+        SNIP_ACTIVE.store(false, std::sync::atomic::Ordering::SeqCst);
+        restore_main_window(&app);
+        return Err("Failed to decode captured monitor frames".to_string());
+    }
+
+    let metas: Vec<SnipMonitorMeta> = frames.iter().map(|f| f.meta.clone()).collect();
+    {
+        let mut g = snip_session_lock()
+            .lock()
+            .map_err(|_| "Snip session lock poisoned".to_string())?;
+        g.frames = frames;
+        g.result_data_url = None;
+    }
+
+    let mut created = 0usize;
+    for m in &metas {
+        let label = format!("snip-overlay-{}", m.index);
+        let url = tauri::WebviewUrl::App(format!("index.html#snip-overlay-{}", m.index).into());
+        let build_res = tauri::WebviewWindowBuilder::new(&app, &label, url)
+            .title("HexPad Screen Snip")
+            .decorations(false)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .resizable(false)
+            .shadow(false)
+            .visible(false)
+            .focused(m.is_primary)
+            .build();
+        if let Ok(win) = build_res {
+            let _ = win.set_position(tauri::PhysicalPosition::new(m.x, m.y));
+            let _ = win.set_size(tauri::PhysicalSize::new(m.width, m.height));
+            // Re-apply physical position after size so mixed-DPI monitors stay pixel-aligned
+            let _ = win.set_position(tauri::PhysicalPosition::new(m.x, m.y));
+            let _ = win.show();
+            if m.is_primary {
+                let _ = win.set_focus();
+            }
+            let app_clone = app.clone();
+            win.on_window_event(move |ev| {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = ev {
+                    api.prevent_close();
+                    if is_snip_active() {
+                        let _ = snip_cancel(app_clone.clone());
+                    }
+                }
+            });
+            created += 1;
+        }
+    }
+
+    if created == 0 {
+        close_all_snip_overlays(&app);
+        clear_snip_frames_in_ram();
+        SNIP_ACTIVE.store(false, std::sync::atomic::Ordering::SeqCst);
+        restore_main_window(&app);
+        return Err("Failed to create screen snip overlay windows".to_string());
+    }
+
+    Ok(metas)
 }
 
 #[tauri::command]
-pub fn snip_set_result(base64_png: Option<String>) -> Result<bool, String> {
-    let lock = SNIP_RESULT_BUF.get_or_init(|| std::sync::Mutex::new(None));
-    let mut g = lock.lock().map_err(|_| "Snip result lock poisoned".to_string())?;
-    *g = base64_png;
+pub fn snip_get_monitor_meta(index: usize) -> Result<SnipMonitorMeta, String> {
+    let g = snip_session_lock()
+        .lock()
+        .map_err(|_| "Snip session lock poisoned".to_string())?;
+    g.frames
+        .get(index)
+        .map(|f| f.meta.clone())
+        .ok_or_else(|| format!("Monitor frame {index} not found"))
+}
+
+#[tauri::command]
+pub fn snip_get_monitor_image(index: usize) -> Result<tauri::ipc::Response, String> {
+    let g = snip_session_lock()
+        .lock()
+        .map_err(|_| "Snip session lock poisoned".to_string())?;
+    let frame = g
+        .frames
+        .get(index)
+        .ok_or_else(|| format!("Monitor frame {index} not found"))?;
+    Ok(tauri::ipc::Response::new(frame.png_bytes.clone()))
+}
+
+#[tauri::command]
+pub async fn snip_commit_crop(
+    app: tauri::AppHandle,
+    monitor_index: usize,
+    sel_x: f64,
+    sel_y: f64,
+    sel_w: f64,
+    sel_h: f64,
+    view_w: f64,
+    view_h: f64,
+) -> Result<bool, String> {
+    use tauri::Emitter;
+
+    // Close all overlays immediately & restore main window for snappy UX
+    close_all_snip_overlays(&app);
+
+    let frame_opt = {
+        let mut g = snip_session_lock()
+            .lock()
+            .map_err(|_| "Snip session lock poisoned".to_string())?;
+        let taken = std::mem::take(&mut g.frames);
+        taken.into_iter().nth(monitor_index)
+    };
+
+    restore_main_window(&app);
+
+    let frame = match frame_opt {
+        Some(f) => f,
+        None => {
+            SNIP_ACTIVE.store(false, std::sync::atomic::Ordering::SeqCst);
+            let _ = app.emit("hexpad-snip-done", serde_json::json!({ "ok": false }));
+            return Err(format!("Monitor frame {monitor_index} not available"));
+        }
+    };
+
+    let (px, py, pw, ph) = match map_overlay_selection_to_pixels(
+        sel_x,
+        sel_y,
+        sel_w,
+        sel_h,
+        view_w,
+        view_h,
+        frame.meta.width,
+        frame.meta.height,
+    ) {
+        Ok(rect) => rect,
+        Err(e) => {
+            SNIP_ACTIVE.store(false, std::sync::atomic::Ordering::SeqCst);
+            let _ = app.emit("hexpad-snip-done", serde_json::json!({ "ok": false }));
+            return Err(e);
+        }
+    };
+
+    // Lossless pixel-exact crop in RAM via local-ocr helper (keeps Core lean!)
+    let png_bytes = frame.png_bytes;
+    let crop_res = tauri::async_runtime::spawn_blocking(move || {
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&png_bytes);
+        plugin_invoke_helper(
+            "local-ocr".to_string(),
+            "crop_png".to_string(),
+            serde_json::json!({
+                "base64_png": b64,
+                "x": px,
+                "y": py,
+                "width": pw,
+                "height": ph,
+            }),
+        )
+    })
+    .await
+    .map_err(|e| format!("Crop worker failed: {e}"))
+    .and_then(|r| r);
+
+    match crop_res {
+        Ok(val) => {
+            let cropped_b64 = val
+                .get("base64_png")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            if cropped_b64.is_empty() {
+                SNIP_ACTIVE.store(false, std::sync::atomic::Ordering::SeqCst);
+                let _ = app.emit("hexpad-snip-done", serde_json::json!({ "ok": false }));
+                return Err("Crop helper returned empty image".to_string());
+            }
+            if let Ok(mut g) = snip_session_lock().lock() {
+                g.result_data_url = Some(format!("data:image/png;base64,{cropped_b64}"));
+            }
+            SNIP_ACTIVE.store(false, std::sync::atomic::Ordering::SeqCst);
+            let _ = app.emit("hexpad-snip-done", serde_json::json!({ "ok": true }));
+            Ok(true)
+        }
+        Err(e) => {
+            SNIP_ACTIVE.store(false, std::sync::atomic::Ordering::SeqCst);
+            let _ = app.emit("hexpad-snip-done", serde_json::json!({ "ok": false }));
+            Err(e)
+        }
+    }
+}
+
+#[tauri::command]
+pub fn snip_cancel(app: tauri::AppHandle) -> Result<bool, String> {
+    use tauri::Emitter;
+    close_all_snip_overlays(&app);
+    if let Ok(mut g) = snip_session_lock().lock() {
+        g.frames.clear();
+        g.result_data_url = None;
+    }
+    restore_main_window(&app);
+    SNIP_ACTIVE.store(false, std::sync::atomic::Ordering::SeqCst);
+    let _ = app.emit("hexpad-snip-done", serde_json::json!({ "ok": false }));
     Ok(true)
 }
 
 #[tauri::command]
 pub fn snip_take_result() -> Result<Option<String>, String> {
-    let lock = SNIP_RESULT_BUF.get_or_init(|| std::sync::Mutex::new(None));
-    let mut g = lock.lock().map_err(|_| "Snip result lock poisoned".to_string())?;
-    Ok(g.take())
+    let mut g = snip_session_lock()
+        .lock()
+        .map_err(|_| "Snip session lock poisoned".to_string())?;
+    Ok(g.result_data_url.take())
 }
 #[cfg(test)]
 mod tests {
@@ -817,6 +1162,52 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn test_multi_monitor_crop_coord_mapping() {
+        // 4K 125% DPI monitor: CSS viewport 3072x1728 -> physical 3840x2160
+        let (x, y, w, h) = map_overlay_selection_to_pixels(100.0, 200.0, 400.0, 160.0, 3072.0, 1728.0, 3840, 2160).unwrap();
+        assert_eq!((x, y, w, h), (125, 250, 500, 200));
+
+        // 1080p 100% DPI secondary monitor with out-of-bounds clamping
+        let (x2, y2, w2, h2) = map_overlay_selection_to_pixels(1800.0, 1000.0, 500.0, 300.0, 1920.0, 1080.0, 1920, 1080).unwrap();
+        assert_eq!((x2, y2, w2, h2), (1800, 1000, 120, 80));
+
+        // Invalid dimensions return Err cleanly without panic
+        assert!(map_overlay_selection_to_pixels(0.0, 0.0, 10.0, 10.0, 0.0, 1080.0, 1920, 1080).is_err());
+        assert!(map_overlay_selection_to_pixels(0.0, 0.0, 10.0, 10.0, 1920.0, 1080.0, 0, 1080).is_err());
+    }
+
+    #[test]
+    fn test_snip_session_ram_lifecycle() {
+        {
+            let mut g = snip_session_lock().lock().unwrap();
+            g.frames = vec![
+                SnipMonitorFrame {
+                    meta: SnipMonitorMeta {
+                        index: 0, name: "Display 1".into(), x: 0, y: 0,
+                        width: 3840, height: 2160, scale_factor: 1.25, is_primary: true,
+                    },
+                    png_bytes: vec![137, 80, 78, 71],
+                },
+                SnipMonitorFrame {
+                    meta: SnipMonitorMeta {
+                        index: 1, name: "Display 2".into(), x: 3840, y: 1067,
+                        width: 1920, height: 1080, scale_factor: 1.0, is_primary: false,
+                    },
+                    png_bytes: vec![137, 80, 78, 71, 13, 10],
+                },
+            ];
+            g.result_data_url = Some("data:image/png;base64,AAAA".into());
+        }
+        assert_eq!(snip_get_monitor_meta(0).unwrap().width, 3840);
+        assert_eq!(snip_get_monitor_meta(1).unwrap().x, 3840);
+        assert!(snip_get_monitor_meta(2).is_err());
+        assert_eq!(snip_take_result().unwrap().as_deref(), Some("data:image/png;base64,AAAA"));
+        assert!(snip_take_result().unwrap().is_none());
+        clear_snip_frames_in_ram();
+        assert!(snip_get_monitor_meta(0).is_err());
     }
 
     #[test]
@@ -892,9 +1283,12 @@ mod tests {
         st.hidden_bundled.insert("demo-bundled".to_string());
         save_state(&app, &st).unwrap();
         assert!(list_installed_for(&app, Some(&bdir)).is_empty(), "hidden_bundled must be excluded from list_installed_for");
-        snip_set_buffer(Some("abc123".into())).unwrap();
-        assert_eq!(snip_take_buffer().unwrap().as_deref(), Some("abc123"));
-        assert_eq!(snip_take_buffer().unwrap(), None);
+        {
+            let mut g = snip_session_lock().lock().unwrap();
+            g.result_data_url = Some("abc123".into());
+        }
+        assert_eq!(snip_take_result().unwrap().as_deref(), Some("abc123"));
+        assert_eq!(snip_take_result().unwrap(), None);
         let _ = fs::remove_dir_all(&app);
         let _ = fs::remove_dir_all(&bdir);
     }

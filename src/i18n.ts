@@ -5,6 +5,9 @@ const SUPPORTED_LANGS: readonly Lang[] = ["en", "de", "fr", "es", "it", "pl", "n
 let current: Lang = "en";
 
 const DE: Record<string, string> = {
+  "Writing Direction": "Schreibrichtung",
+  "Left-to-Right (LTR)": "Von links nach rechts (LTR)",
+  "Right-to-Left (RTL)": "Von rechts nach links (RTL)",
   // menus
   "File": "Datei", "Edit": "Bearbeiten", "View": "Ansicht", "Tools": "Extras",
   "Search": "Suchen", "Help": "Hilfe", "Tabs": "Tabs", "Groups": "Gruppen",
@@ -551,6 +554,9 @@ const DE: Record<string, string> = {
 };
 
 const FR: Record<string, string> = {
+  "Writing Direction": "Sens d’écriture",
+  "Left-to-Right (LTR)": "De gauche à droite (LTR)",
+  "Right-to-Left (RTL)": "De droite à gauche (RTL)",
   "File": "Fichier",
   "Edit": "Édition",
   "View": "Affichage",
@@ -763,6 +769,9 @@ const FR: Record<string, string> = {
 };
 
 const ES: Record<string, string> = {
+  "Writing Direction": "Dirección de escritura",
+  "Left-to-Right (LTR)": "De izquierda a derecha (LTR)",
+  "Right-to-Left (RTL)": "De derecha a izquierda (RTL)",
   "File": "Archivo",
   "Edit": "Editar",
   "View": "Ver",
@@ -975,6 +984,9 @@ const ES: Record<string, string> = {
 };
 
 const IT: Record<string, string> = {
+  "Writing Direction": "Direzione di scrittura",
+  "Left-to-Right (LTR)": "Da sinistra a destra (LTR)",
+  "Right-to-Left (RTL)": "Da destra a sinistra (RTL)",
   "File": "File",
   "Edit": "Modifica",
   "View": "Visualizza",
@@ -1187,6 +1199,9 @@ const IT: Record<string, string> = {
 };
 
 const PL: Record<string, string> = {
+  "Writing Direction": "Kierunek pisania",
+  "Left-to-Right (LTR)": "Od lewej do prawej (LTR)",
+  "Right-to-Left (RTL)": "Od prawej do lewej (RTL)",
   "File": "Plik",
   "Edit": "Edycja",
   "View": "Widok",
@@ -1399,6 +1414,9 @@ const PL: Record<string, string> = {
 };
 
 const NL: Record<string, string> = {
+  "Writing Direction": "Schrijfrichting",
+  "Left-to-Right (LTR)": "Van links naar rechts (LTR)",
+  "Right-to-Left (RTL)": "Van rechts naar links (RTL)",
   "File": "Bestand",
   "Edit": "Bewerken",
   "View": "Beeld",
@@ -1611,6 +1629,9 @@ const NL: Record<string, string> = {
 };
 
 const RU: Record<string, string> = {
+  "Writing Direction": "Направление письма",
+  "Left-to-Right (LTR)": "Слева направо (LTR)",
+  "Right-to-Left (RTL)": "Справа налево (RTL)",
   "File": "Файл",
   "Edit": "Правка",
   "View": "Вид",
@@ -1756,6 +1777,9 @@ const RU: Record<string, string> = {
 };
 
 const ZH: Record<string, string> = {
+  "Writing Direction": "书写方向",
+  "Left-to-Right (LTR)": "从左到右 (LTR)",
+  "Right-to-Left (RTL)": "从右到左 (RTL)",
   "File": "文件",
   "Edit": "编辑",
   "View": "视图",
@@ -1901,6 +1925,9 @@ const ZH: Record<string, string> = {
 };
 
 const JA: Record<string, string> = {
+  "Writing Direction": "書字方向",
+  "Left-to-Right (LTR)": "左から右 (LTR)",
+  "Right-to-Left (RTL)": "右から左 (RTL)",
   "File": "ファイル",
   "Edit": "編集",
   "View": "表示",
@@ -2046,6 +2073,9 @@ const JA: Record<string, string> = {
 };
 
 const PT: Record<string, string> = {
+  "Writing Direction": "Direção de escrita",
+  "Left-to-Right (LTR)": "Da esquerda para a direita (LTR)",
+  "Right-to-Left (RTL)": "Da direita para a esquerda (RTL)",
   "File": "Arquivo",
   "Edit": "Editar",
   "View": "Exibir",
@@ -2191,6 +2221,9 @@ const PT: Record<string, string> = {
 };
 
 const KO: Record<string, string> = {
+  "Writing Direction": "쓰기 방향",
+  "Left-to-Right (LTR)": "왼쪽에서 오른쪽 (LTR)",
+  "Right-to-Left (RTL)": "오른쪽에서 왼쪽 (RTL)",
   "File": "파일",
   "Edit": "편집",
   "View": "보기",
@@ -2336,6 +2369,9 @@ const KO: Record<string, string> = {
 };
 
 const TR: Record<string, string> = {
+  "Writing Direction": "Yazım Yönü",
+  "Left-to-Right (LTR)": "Soldan Sağa (LTR)",
+  "Right-to-Left (RTL)": "Sağdan Sola (RTL)",
   "File": "Dosya",
   "Edit": "Düzenle",
   "View": "Görünüm",

@@ -2646,6 +2646,194 @@ fn reset_settings_file() -> Result<(), String> {
     Ok(())
 }
 
+
+/* ---------- v2.6.2 Cross-Platform Window Geometry & Maximized State Persistence ---------- */
+
+const MIN_WIN_W: u32 = 640;
+const MIN_WIN_H: u32 = 420;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct WindowGeometryState {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub maximized: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct MonitorRect {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+fn window_state_path_in(dir: &std::path::Path) -> std::path::PathBuf {
+    dir.join("window-state.json")
+}
+
+fn load_window_state_in(dir: &std::path::Path) -> Option<WindowGeometryState> {
+    let raw = std::fs::read_to_string(window_state_path_in(dir)).ok()?;
+    serde_json::from_str::<WindowGeometryState>(&raw).ok()
+}
+
+fn save_window_state_in(dir: &std::path::Path, state: &WindowGeometryState) -> Result<(), String> {
+    let _ = std::fs::create_dir_all(dir);
+    let json = serde_json::to_string_pretty(state).map_err(|e| e.to_string())?;
+    std::fs::write(window_state_path_in(dir), json).map_err(|e| e.to_string())
+}
+
+/// Validates and clamps saved window geometry against currently connected monitors.
+/// Returns None if the saved position is completely off-screen (caller should center).
+pub fn sanitize_window_state(
+    st: &WindowGeometryState,
+    monitors: &[MonitorRect],
+) -> Option<WindowGeometryState> {
+    let mut w = st.width.max(MIN_WIN_W);
+    let mut h = st.height.max(MIN_WIN_H);
+    if monitors.is_empty() {
+        return Some(WindowGeometryState {
+            x: st.x,
+            y: st.y,
+            width: w,
+            height: h,
+            maximized: st.maximized,
+        });
+    }
+    let wx1 = st.x as i64;
+    let wy1 = st.y as i64;
+    let wx2 = wx1 + (w as i64);
+    let wy2 = wy1 + (h as i64);
+
+    // Require at least a 100x50 visible overlap with at least one connected monitor
+    let mut matched: Option<MonitorRect> = None;
+    for m in monitors {
+        let mx1 = m.x as i64;
+        let my1 = m.y as i64;
+        let mx2 = mx1 + (m.width as i64);
+        let my2 = my1 + (m.height as i64);
+        let ox = (wx2.min(mx2) - wx1.max(mx1)).max(0);
+        let oy = (wy2.min(my2) - wy1.max(my1)).max(0);
+        if ox >= 100 && oy >= 50 {
+            matched = Some(*m);
+            break;
+        }
+    }
+    let mon = matched?;
+    if mon.width >= MIN_WIN_W {
+        w = w.min(mon.width);
+    }
+    if mon.height >= MIN_WIN_H {
+        h = h.min(mon.height);
+    }
+    Some(WindowGeometryState {
+        x: st.x,
+        y: st.y,
+        width: w,
+        height: h,
+        maximized: st.maximized,
+    })
+}
+
+static LAST_WINDOW_STATE: std::sync::OnceLock<Mutex<Option<WindowGeometryState>>> = std::sync::OnceLock::new();
+static WINDOW_STATE_DIRTY_AT: std::sync::OnceLock<Mutex<Option<std::time::Instant>>> = std::sync::OnceLock::new();
+
+fn flush_window_state_now() {
+    if let Some(lock) = LAST_WINDOW_STATE.get() {
+        if let Ok(g) = lock.lock() {
+            if let Some(st) = g.as_ref() {
+                let _ = save_window_state_in(&app_dir(), st);
+            }
+        }
+    }
+    if let Some(dl) = WINDOW_STATE_DIRTY_AT.get() {
+        if let Ok(mut dg) = dl.lock() {
+            *dg = None;
+        }
+    }
+}
+
+fn capture_main_window_state(win: &tauri::WebviewWindow) {
+    let is_min = win.is_minimized().unwrap_or(false);
+    if is_min {
+        return;
+    }
+    let is_max = win.is_maximized().unwrap_or(false);
+    let lock = LAST_WINDOW_STATE.get_or_init(|| Mutex::new(None));
+    if let Ok(mut g) = lock.lock() {
+        if is_max {
+            if let Some(prev) = g.as_mut() {
+                prev.maximized = true;
+            } else {
+                *g = Some(WindowGeometryState {
+                    x: 100,
+                    y: 100,
+                    width: 1100,
+                    height: 720,
+                    maximized: true,
+                });
+            }
+        } else if let (Ok(pos), Ok(size)) = (win.outer_position(), win.outer_size()) {
+            if size.width >= MIN_WIN_W && size.height >= MIN_WIN_H {
+                *g = Some(WindowGeometryState {
+                    x: pos.x,
+                    y: pos.y,
+                    width: size.width,
+                    height: size.height,
+                    maximized: false,
+                });
+            }
+        }
+    }
+    let dl = WINDOW_STATE_DIRTY_AT.get_or_init(|| Mutex::new(None));
+    if let Ok(mut dg) = dl.lock() {
+        *dg = Some(std::time::Instant::now());
+    }
+}
+
+fn restore_saved_window_state(win: &tauri::WebviewWindow) {
+    let Some(saved) = load_window_state_in(&app_dir()) else {
+        return;
+    };
+    let monitors: Vec<MonitorRect> = win
+        .available_monitors()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|m| {
+            let p = m.position();
+            let s = m.size();
+            MonitorRect {
+                x: p.x,
+                y: p.y,
+                width: s.width,
+                height: s.height,
+            }
+        })
+        .collect();
+
+    if let Some(valid) = sanitize_window_state(&saved, &monitors) {
+        let _ = win.set_position(tauri::PhysicalPosition::new(valid.x, valid.y));
+        let _ = win.set_size(tauri::PhysicalSize::new(valid.width, valid.height));
+        let _ = win.set_position(tauri::PhysicalPosition::new(valid.x, valid.y));
+        if valid.maximized {
+            let _ = win.maximize();
+        }
+        let lock = LAST_WINDOW_STATE.get_or_init(|| Mutex::new(None));
+        if let Ok(mut g) = lock.lock() {
+            *g = Some(valid);
+        }
+    } else {
+        let w = saved.width.max(MIN_WIN_W);
+        let h = saved.height.max(MIN_WIN_H);
+        let _ = win.set_size(tauri::PhysicalSize::new(w, h));
+        let _ = win.center();
+        if saved.maximized {
+            let _ = win.maximize();
+        }
+    }
+}
+
 pub fn run() {
     // crash report writer (Rust panics)
     std::panic::set_hook(Box::new(|info| {
@@ -2691,6 +2879,33 @@ pub fn run() {
         .manage(TrayState(Mutex::new(None)))
         .manage(LargeFiles::new())
         .manage(InitialBootState(Mutex::new(Some(initial_boot))))
+        .setup(|app| {
+            if let Some(main_win) = app.get_webview_window("main") {
+                restore_saved_window_state(&main_win);
+                let win_clone = main_win.clone();
+                main_win.on_window_event(move |ev| {
+                    if matches!(ev, tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Moved(_)) {
+                        capture_main_window_state(&win_clone);
+                    }
+                });
+                // Lightweight debounced writer for window-state.json (every 400ms when dirty)
+                std::thread::spawn(|| {
+                    loop {
+                        std::thread::sleep(std::time::Duration::from_millis(250));
+                        let should_flush = WINDOW_STATE_DIRTY_AT
+                            .get()
+                            .and_then(|l| l.lock().ok())
+                            .and_then(|g| *g)
+                            .map(|t| t.elapsed() >= std::time::Duration::from_millis(400))
+                            .unwrap_or(false);
+                        if should_flush {
+                            flush_window_state_now();
+                        }
+                    }
+                });
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             open_file, open_path, open_path_with_encoding, save_file, save_file_as, export_text_file,
             read_hex, write_hex, confirm_action, show_info,
@@ -2719,13 +2934,22 @@ pub fn run() {
             v230::plugin_list_catalog, v230::plugin_install_from_catalog,
             v230::plugin_install_from_folder_or_file, v230::plugin_pick_package,
             v230::plugin_set_enabled, v230::plugin_uninstall,
-            v230::plugin_invoke_helper, v230::plugin_file_dialog, v230::snip_set_buffer, v230::snip_take_buffer, v230::snip_set_result, v230::snip_take_result
+            v230::plugin_invoke_helper, v230::plugin_file_dialog, v230::snip_start, v230::snip_get_monitor_meta, v230::snip_get_monitor_image, v230::snip_commit_crop, v230::snip_cancel, v230::snip_take_result
         ])
         .build(tauri::generate_context!())
         .expect("error while building HexPad")
         .run(|_app_handle, event| {
-            if matches!(event, tauri::RunEvent::Exit) {
-                write_clean_exit_marker();
+            match event {
+                tauri::RunEvent::ExitRequested { api, .. } => {
+                    if v230::is_snip_active() {
+                        api.prevent_exit();
+                    }
+                }
+                tauri::RunEvent::Exit => {
+                    flush_window_state_now();
+                    write_clean_exit_marker();
+                }
+                _ => {}
             }
         });
 }
@@ -3004,11 +3228,11 @@ mod tests {
     fn win32_wide_path_encodes_unicode_and_rejects_invalid() {
         assert!(encode_win32_wide_path(std::path::Path::new("")).is_none());
         assert!(encode_win32_wide_path(std::path::Path::new("bad\0path.txt")).is_none());
-        let p = std::path::Path::new(r"C:\Users\demo\Büro\Notizen.md");
+        let p = std::path::Path::new(r"C:\Users\alice\Büro\Notizen.md");
         let wide = encode_win32_wide_path(p).expect("valid unicode path");
         assert_eq!(*wide.last().unwrap(), 0u16);
         let decoded = String::from_utf16(&wide[..wide.len() - 1]).unwrap();
-        assert_eq!(decoded, r"C:\Users\demo\Büro\Notizen.md");
+        assert_eq!(decoded, r"C:\Users\alice\Büro\Notizen.md");
     }
 
     #[test]
@@ -3303,6 +3527,42 @@ mod tests {
         assert_eq!(count_files_recursive(&dir, None), 3);
         assert_eq!(count_files_recursive(&dir, Some("js")), 2);
         assert_eq!(count_files_recursive(&dir, Some("json")), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn window_state_save_load_and_monitor_clamping() {
+        let dir = tmpdir("win-state");
+        let st = WindowGeometryState {
+            x: 3900,
+            y: 1120,
+            width: 1280,
+            height: 800,
+            maximized: false,
+        };
+        save_window_state_in(&dir, &st).expect("save");
+        let loaded = load_window_state_in(&dir).expect("load");
+        assert_eq!(loaded, st);
+
+        let monitors = vec![
+            MonitorRect { x: 0, y: 0, width: 3840, height: 2160 },
+            MonitorRect { x: 3840, y: 1067, width: 1920, height: 1080 },
+        ];
+        // Valid on Monitor 2
+        let ok = sanitize_window_state(&loaded, &monitors).expect("on monitor 2");
+        assert_eq!(ok, st);
+
+        // Too small -> clamped to minimum 640x420
+        let tiny = WindowGeometryState { x: 100, y: 100, width: 200, height: 150, maximized: true };
+        let clamped = sanitize_window_state(&tiny, &monitors).expect("clamped");
+        assert_eq!(clamped.width, MIN_WIN_W);
+        assert_eq!(clamped.height, MIN_WIN_H);
+        assert!(clamped.maximized);
+
+        // Completely off-screen (e.g., unplugged monitor) -> None (fallback to center)
+        let off = WindowGeometryState { x: 9000, y: 9000, width: 1000, height: 700, maximized: false };
+        assert!(sanitize_window_state(&off, &monitors).is_none());
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

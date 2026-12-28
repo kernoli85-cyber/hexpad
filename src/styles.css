@@ -3121,3 +3121,16 @@ button svg, button svg *,
   flex-direction: column;
   overflow: hidden;
 }
+
+/* v2.6.2: True LTR / RTL writing direction support (Source + RichText) */
+.cm-editor.hexpad-rtl .cm-content,
+.cm-editor.hexpad-rtl .cm-line {
+  direction: rtl;
+  unicode-bidi: plaintext;
+  text-align: right;
+}
+.rich-view.hexpad-rtl {
+  direction: rtl;
+  unicode-bidi: plaintext;
+  text-align: right;
+}
