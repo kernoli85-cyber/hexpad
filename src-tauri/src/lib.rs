@@ -2974,7 +2974,7 @@ pub fn run() {
             v230::plugin_list_catalog, v230::plugin_install_from_catalog,
             v230::plugin_install_from_folder_or_file, v230::plugin_pick_package,
             v230::plugin_set_enabled, v230::plugin_uninstall,
-            v230::plugin_invoke_helper, v230::plugin_invoke_helper_async, v230::plugin_file_dialog, v230::snip_start, v230::snip_get_monitor_meta, v230::snip_get_monitor_image, v230::snip_commit_crop, v230::snip_cancel, v230::snip_take_result
+            v230::plugin_invoke_helper, v230::plugin_invoke_helper_async, v230::plugin_file_dialog, v230::snip_start, v230::snip_get_monitor_meta, v230::snip_overlay_ready, v230::snip_commit_crop, v230::snip_cancel, v230::snip_take_result
         ])
         .build(tauri::generate_context!())
         .expect("error while building HexPad")

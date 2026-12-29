@@ -1353,7 +1353,7 @@ export async function refreshSettingsLongevity() {
   try { list = pluginHost ? await pluginHost.list() : []; } catch { list = []; }
   const total = list.length + legacy.length;
   const ok = list.filter(p => p.enabled).length + legacy.filter(p => p.status === "ok").length;
-  plgSummary.textContent = tf("API v{ver} · {n} installed ({a} active)", { ver: "2.7.0", n: total, a: ok });
+  plgSummary.textContent = tf("API v{ver} · {n} installed ({a} active)", { ver: "2.7.1", n: total, a: ok });
 }
 
 export function wireSettingsLongevityButtons() {

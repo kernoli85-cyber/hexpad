@@ -1190,6 +1190,30 @@ Section "HTTP / REST Scratchpad (.http)" SecP_http_scratchpad
   SetOutPath "$INSTDIR"
 SectionEnd
 
+Section "Text Reader" SecP_text_reader
+  RMDir /r "$INSTDIR\plugins\text-reader"
+  SetOutPath "$INSTDIR\plugins\text-reader"
+  File "..\..\..\..\..\official-plugins\text-reader\manifest.json"
+  File "..\..\..\..\..\official-plugins\text-reader\plugin.js"
+  File "..\..\..\..\..\official-plugins\text-reader\i18n.json"
+  File "..\..\..\..\..\official-plugins\text-reader\CHANGELOG.md"
+  File "..\..\..\..\..\official-plugins\text-reader\README.md"
+  File "..\..\..\..\..\official-plugins\text-reader\hexpad-plugin-tts.exe"
+  SetOutPath "$INSTDIR"
+SectionEnd
+
+Section "Dictation" SecP_dictation
+  RMDir /r "$INSTDIR\plugins\dictation"
+  SetOutPath "$INSTDIR\plugins\dictation"
+  File "..\..\..\..\..\official-plugins\dictation\manifest.json"
+  File "..\..\..\..\..\official-plugins\dictation\plugin.js"
+  File "..\..\..\..\..\official-plugins\dictation\i18n.json"
+  File "..\..\..\..\..\official-plugins\dictation\CHANGELOG.md"
+  File "..\..\..\..\..\official-plugins\dictation\README.md"
+  File "..\..\..\..\..\official-plugins\dictation\hexpad-plugin-dictation.exe"
+  SetOutPath "$INSTDIR"
+SectionEnd
+
 ; HexPad v2.6.4: Remove deselected official plugins & write .installer-selection.json for AppData sync
 Section "-SyncPluginSelection" SecSyncPluginSelection
   CreateDirectory "$INSTDIR\plugins"
@@ -1287,6 +1311,20 @@ Section "-SyncPluginSelection" SecSyncPluginSelection
     StrCpy $R2 '$R2"diff-compare",'
   ${EndIf}
 
+  ${If} ${SectionIsSelected} ${SecP_text_reader}
+    StrCpy $R1 '$R1"text-reader",'
+  ${Else}
+    RMDir /r "$INSTDIR\plugins\text-reader"
+    StrCpy $R2 '$R2"text-reader",'
+  ${EndIf}
+
+  ${If} ${SectionIsSelected} ${SecP_dictation}
+    StrCpy $R1 '$R1"dictation",'
+  ${Else}
+    RMDir /r "$INSTDIR\plugins\dictation"
+    StrCpy $R2 '$R2"dictation",'
+  ${EndIf}
+
   ; Trim trailing commas from $R1 and $R2
   StrLen $R3 $R1
   ${If} $R3 > 0
@@ -1321,13 +1359,15 @@ SectionEnd
   !insertmacro MUI_DESCRIPTION_TEXT ${SecP_hex_templates} "v3.0.0 — Inspect binary file structures with 18 built-in templates and create, edit, import and export your own."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecP_office_studio} "v2.6.5 — WYSIWYG Word (.docx) editor and multi-sheet Excel (.xlsx) spreadsheet with a live formula engine."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecP_pdf_studio} "v2.8.0 — PDF viewer and page toolkit with multi-page selection, per-page rotation, reordering, extraction, splitting and merging."
-  !insertmacro MUI_DESCRIPTION_TEXT ${SecP_local_ocr} "v2.8.0 — Offline neural OCR with optional language packs for many scripts and RAM-only screen snipping."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecP_local_ocr} "v2.9.0 — Offline neural OCR with optional language packs for many scripts and RAM-only screen snipping."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecP_sqlite_browser} "v3.0.0 — Create, browse and edit SQLite databases with inline row editing, SQL console, import/export and optional password encryption."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecP_archive_inspector} "v2.7.0 — Browse ZIP, TAR and TAR.GZ archives, preview files and extract them safely."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecP_http_scratchpad} "v2.8.0 — HTTP/REST client with headers, variables, saved requests, history and .http and cURL import/export."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecP_hash_encoding} "v1.0.0 — Hashes and HMAC, encoding and decoding, JWT decoding, password generation and timestamp conversion."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecP_data_tree} "v1.0.0 — Explore JSON, XML and NDJSON as a collapsible tree with search and path queries."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecP_diff_compare} "v1.0.0 — Compare two open tabs or files line by line and export a unified diff."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecP_text_reader} "v1.0.0 — Read documents aloud with offline system voices, sentence and word highlighting and WAV export."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecP_dictation} "v1.0.0 — Dictate text into the editor with offline speech recognition and automatic punctuation."
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
 Function .onInstSuccess

@@ -106,6 +106,7 @@ interface LoadedPluginRecord {
   menuItems: PluginMenuItemDef[];
   toolbarButtons: PluginToolbarButtonDef[];
   langHandlers: ((lang: string) => void)[];
+  unloadHandlers?: (() => void)[];
 }
 
 const isTauri = () => typeof (window as any).__TAURI_INTERNALS__ !== "undefined";
@@ -366,6 +367,7 @@ export async function uninstallPlugin(pluginId: string): Promise<void> {
 export function unloadPlugin(pluginId: string) {
   const rec = loadedPlugins.get(pluginId);
   if (!rec) return;
+  for (const fn of rec.unloadHandlers ?? []) { try { fn(); } catch (e) { console.error(e); } }
   for (const d of rec.docks) unregisterDockPanel(d);
   for (const v of rec.views) unregisterView(v);
   for (const s of rec.statusItems) removeStatusItem(s);
@@ -407,6 +409,8 @@ async function loadSinglePlugin(info: InstalledPluginInfo): Promise<void> {
       rec.langHandlers.push(fn);
       return () => { rec.langHandlers = rec.langHandlers.filter(f => f !== fn); };
     },
+    onUnload: (fn: () => void) => { if (typeof fn === "function") (rec.unloadHandlers ??= []).push(fn); },
+    ctx: () => getV220Ctx(),
     storage: {
       get: async <T>(key: string, fallback: T): Promise<T> => {
         try {
@@ -534,7 +538,7 @@ async function loadSinglePlugin(info: InstalledPluginInfo): Promise<void> {
   loadedPlugins.set(info.id, rec);
 }
 
-export const PLUGIN_API_V270 = "2.7.0";
+export const PLUGIN_API_V270 = "2.7.1";
 
 async function loadPluginDict(pluginId: string) {
   try {

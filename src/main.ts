@@ -1,6 +1,5 @@
 import { resolveThemeDefault } from "./v270";
 import { switchLanguageLive } from "./i18n-live";
-import { runSnipOverlayMode } from "./v260";
 import { ENCODING_OPTIONS, EOL_OPTIONS, openEncodingPopup, openEolPopup, closeStatusPopup, openDiffStudio, initSnippetsManager, type V151Snippet } from "./v151";
 import { LargeFileController, LiveLogTailController, renderHexValueInspector, humanSize, type LargeOpenResult } from "./v160";
 import { invoke } from "@tauri-apps/api/core";
@@ -78,6 +77,7 @@ import {
 /* CodeMirror — common langs eager, rest lazy */
 import { EditorState, Compartment, Prec } from "@codemirror/state";
 import type { Extension } from "@codemirror/state";
+import { highlightInView, type PluginHighlight } from "./v271";
 import {
   EditorView, keymap, lineNumbers, highlightActiveLineGutter, drawSelection,
   dropCursor, rectangularSelection, crosshairCursor, highlightActiveLine,
@@ -6544,7 +6544,6 @@ document.getElementById("set-theme-editor")?.addEventListener("click", () => {
 /* ---------- boot ---------- */
 
 (async function boot() {
-  if (window.location.hash.startsWith("#snip-overlay")) { await runSnipOverlayMode(); return; }
   try {
     settings = { ...DEFAULTS, ...(await invoke<AppSettings>("load_settings")) };
   } catch { /* defaults */ }
@@ -6970,6 +6969,13 @@ document.getElementById("set-theme-editor")?.addEventListener("click", () => {
     pluginEnabled: (id) => settings.plugins[id] !== false,
     listDocs: () => docs.filter(d => !d.pluginView).map(d => ({ id: d.id, name: d.name, path: d.path, format: d.format })),
     getDocText: (id: number) => { const d = byId(id); return d ? getText(d) : ""; },
+    highlightRanges: (ranges: PluginHighlight[], opts?: { docId?: number; scroll?: boolean }) => {
+      const d = opts?.docId != null ? byId(opts.docId) : activeDoc();
+      if (!d || d.pluginView) return false;
+      highlightInView(d.editor, Array.isArray(ranges) ? ranges : [], !!opts?.scroll);
+      return true;
+    },
+    getCursor: () => activeDoc()?.editor.state.selection.main.head ?? 0,
     selectRange: (from: number, to: number) => {
       const d = activeDoc();
       if (!d) return;
