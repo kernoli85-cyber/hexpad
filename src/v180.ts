@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { EditorView } from "@codemirror/view";
-import { t } from "./i18n";
+import { t, tf } from "./i18n";
+import { togglePortableMode } from "./v270";
 import { getPluginStates, openPlugins, PLUGIN_API_VERSION, reloadPlugins } from "./v12";
 
 export interface V180Doc {
@@ -675,7 +676,7 @@ export async function openSnapshotsModal() {
         await reloadSnapshotsList(meta.id);
       } else {
         st.className = "v18-status err";
-        st.textContent = "Could not create snapshot";
+        st.textContent = t("Could not create snapshot");
       }
     });
     snapModal.querySelectorAll<HTMLButtonElement>("[data-snap-view]").forEach(btn => {
@@ -852,11 +853,12 @@ export async function openDiagnosticsModal() {
       if (!lastDiag) return;
       const st = diagModal!.querySelector<HTMLElement>("#diag-status")!;
       try {
-        const next = await invoke<{ portable: boolean; appDir: string }>("portable_toggle", { enable: !lastDiag.portable });
+        const next = await togglePortableMode(beforePortableSwitch ?? undefined);
+        if (!next) return;
         st.className = "v18-status ok";
         st.textContent = next.portable
-          ? `Portable mode enabled (data in ${next.appDir})`
-          : `Installed mode enabled (data in ${next.appDir})`;
+          ? tf("Portable mode enabled (data in {dir})", { dir: next.appDir })
+          : tf("Installed mode enabled (data in {dir})", { dir: next.appDir });
         await refreshDiagnostics();
       } catch (e) {
         st.className = "v18-status err";
@@ -874,7 +876,7 @@ export async function openDiagnosticsModal() {
       try { await navigator.clipboard.writeText(report); } catch { /* ignore */ }
       const st = diagModal!.querySelector<HTMLElement>("#diag-status")!;
       st.className = "v18-status ok";
-      st.textContent = "Diagnostics report copied to clipboard";
+      st.textContent = t("Diagnostics report copied to clipboard");
     });
     diagModal.querySelector("#diag-reset-settings")!.addEventListener("click", async () => {
       const st = diagModal!.querySelector<HTMLElement>("#diag-status")!;
@@ -882,7 +884,7 @@ export async function openDiagnosticsModal() {
         await invoke("reset_settings_file");
         await ctx?.onSettingsReset();
         st.className = "v18-status ok";
-        st.textContent = "Settings reset to defaults";
+        st.textContent = t("Settings reset to defaults");
         await refreshDiagnostics();
       } catch (e) {
         st.className = "v18-status err";
@@ -1289,7 +1291,7 @@ function runSchemaValidation() {
   const d = ctx?.activeDoc();
   const resEl = schemaModal.querySelector<HTMLElement>("#jsch-results")!;
   const st = schemaModal.querySelector<HTMLElement>("#jsch-status")!;
-  if (!d) { st.className = "v18-status err"; st.textContent = "No active document"; return; }
+  if (!d) { st.className = "v18-status err"; st.textContent = t("No active document"); return; }
   let docVal: unknown;
   let schemaVal: Record<string, any>;
   try { docVal = JSON.parse(ctx!.getText(d)); }
@@ -1309,7 +1311,7 @@ function runSchemaValidation() {
   const errs = validateJsonAgainstSchema(docVal, schemaVal);
   if (!errs.length) {
     st.className = "v18-status ok";
-    st.textContent = "Valid — 0 schema errors";
+    st.textContent = t("Valid — 0 schema errors");
     resEl.innerHTML = `<div class="v18-empty" style="color:var(--ok,#2e9b5f)">✓ Document matches JSON Schema.</div>`;
   } else {
     st.className = "v18-status err";
@@ -1322,6 +1324,11 @@ function runSchemaValidation() {
  * 7. Settings → Backup & Data (Longevity) Live Refresh
  * ============================================================================ */
 
+let beforePortableSwitch: (() => Promise<void>) | null = null;
+export function setBeforePortableSwitch(fn: () => Promise<void>) { beforePortableSwitch = fn; }
+let pluginHost: { list: () => Promise<{ enabled: boolean }[]>; manage: () => void; reload: () => Promise<unknown> } | null = null;
+export function setSettingsPluginHost(h: NonNullable<typeof pluginHost>) { pluginHost = h; }
+
 export async function refreshSettingsLongevity() {
   const badge = document.querySelector<HTMLElement>("#set-portable-badge");
   const pathEl = document.querySelector<HTMLElement>("#set-portable-path");
@@ -1331,36 +1338,45 @@ export async function refreshSettingsLongevity() {
   try {
     const ps = await invoke<{ portable: boolean; reason: string | null; appDir: string }>("portable_status");
     badge.className = "v18-badge " + (ps.portable ? "v18-badge-accent" : "v18-badge-ok");
-    badge.textContent = ps.portable ? `Portable (${ps.reason ?? "flag"})` : "Installed";
+    badge.textContent = ps.portable ? `${t("Portable")} (${ps.reason ?? "flag"})` : t("Installed");
+    const btn = document.querySelector<HTMLElement>("#set-portable-toggle");
+    if (btn) btn.textContent = ps.portable ? t("Switch to Installed") : t("Switch to Portable");
     pathEl.textContent = ps.appDir;
     pathEl.title = ps.appDir;
   } catch {
-    badge.textContent = "Installed";
+    badge.textContent = t("Installed");
     pathEl.textContent = "—";
   }
 
-  const plugins = getPluginStates();
-  const ok = plugins.filter(p => p.status === "ok").length;
-  const errs = plugins.filter(p => p.status === "error").length;
-  plgSummary.textContent = `API v${PLUGIN_API_VERSION} STABLE · ${plugins.length} installed (${ok} active${errs ? `, ${errs} error` : ""})`;
+  const legacy = getPluginStates();
+  let list: { enabled: boolean }[] = [];
+  try { list = pluginHost ? await pluginHost.list() : []; } catch { list = []; }
+  const total = list.length + legacy.length;
+  const ok = list.filter(p => p.enabled).length + legacy.filter(p => p.status === "ok").length;
+  plgSummary.textContent = tf("API v{ver} · {n} installed ({a} active)", { ver: "2.7.0", n: total, a: ok });
 }
 
 export function wireSettingsLongevityButtons() {
   document.querySelector("#set-portable-toggle")?.addEventListener("click", async () => {
     try {
-      const cur = await invoke<{ portable: boolean }>("portable_status");
-      await invoke("portable_toggle", { enable: !cur.portable });
+      const msg = document.querySelector<HTMLElement>("#set-portable-msg");
+      if (msg) msg.textContent = "";
+      const next = await togglePortableMode(beforePortableSwitch ?? undefined);
       await refreshSettingsLongevity();
+      if (msg && next) msg.textContent = next.portable ? t("Portable mode is now active.") : t("Installed mode is now active.");
     } catch (e) {
       console.error(e);
+      const msg = document.querySelector<HTMLElement>("#set-portable-msg");
+      if (msg) msg.textContent = tf("Could not switch mode: {err}", { err: String(e) });
     }
   });
   document.querySelector("#set-plugin-manage")?.addEventListener("click", () => {
     document.querySelector("#settings-modal")?.classList.add("hidden");
-    openPlugins();
+    if (pluginHost) pluginHost.manage(); else openPlugins();
   });
   document.querySelector("#set-plugin-reload")?.addEventListener("click", async () => {
     await reloadPlugins();
+    await pluginHost?.reload();
     await refreshSettingsLongevity();
   });
   document.querySelector("#set-open-snapshots")?.addEventListener("click", () => {

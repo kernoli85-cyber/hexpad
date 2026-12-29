@@ -1,5 +1,6 @@
 mod v210;
 mod v230;
+mod v270;
 use base64::Engine;
 use encoding_rs::{UTF_16BE, UTF_16LE, UTF_8, WINDOWS_1252};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
@@ -88,6 +89,8 @@ pub struct Settings {
     pub disk_diff_gutter: bool,
     pub accent_color: String,
     pub custom_theme_json: String,
+    pub default_dark_theme: String,
+    pub default_light_theme: String,
 }
 
 impl Default for Settings {
@@ -111,6 +114,8 @@ impl Default for Settings {
             disk_diff_gutter: true,
             accent_color: String::new(),
             custom_theme_json: String::new(),
+            default_dark_theme: String::new(),
+            default_light_theme: String::new(),
         }
     }
 }
@@ -168,10 +173,20 @@ fn exe_dir_opt() -> Option<std::path::PathBuf> {
 }
 
 fn fallback_base_dir() -> std::path::PathBuf {
-    let base = std::env::var("APPDATA")
-        .or_else(|_| std::env::var("USERPROFILE"))
-        .unwrap_or_else(|_| ".".into());
-    std::path::PathBuf::from(base)
+    if let Ok(base) = std::env::var("APPDATA").or_else(|_| std::env::var("USERPROFILE")) {
+        return std::path::PathBuf::from(base);
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        let h = std::path::PathBuf::from(home);
+        if cfg!(target_os = "macos") {
+            return h.join("Library").join("Application Support");
+        }
+        if let Ok(x) = std::env::var("XDG_CONFIG_HOME") {
+            if !x.is_empty() { return std::path::PathBuf::from(x); }
+        }
+        return h.join(".config");
+    }
+    std::path::PathBuf::from(".")
 }
 
 /// Pure portable-mode resolver (tested in unit tests).
@@ -2315,15 +2330,19 @@ pub struct PortableStatus {
     pub reason: Option<String>,
     pub app_dir: String,
     pub exe_dir: String,
+    pub writable: bool,
 }
 
 #[command]
 fn portable_status() -> PortableStatus {
     let (dir, portable, reason) = app_dir_info();
-    let exe_dir = exe_dir_opt()
+    let ed = exe_dir_opt();
+    let writable = ed.as_deref().map(v270::dir_is_writable).unwrap_or(false);
+    let exe_dir = ed
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_default();
     PortableStatus {
+        writable,
         portable,
         reason,
         app_dir: dir.to_string_lossy().to_string(),
@@ -2334,20 +2353,7 @@ fn portable_status() -> PortableStatus {
 #[command]
 fn portable_toggle(enable: bool) -> Result<PortableStatus, String> {
     let ed = exe_dir_opt().ok_or_else(|| "Cannot determine executable directory".to_string())?;
-    let flag = ed.join("portable.flag");
-    if enable {
-        std::fs::write(&flag, b"HexPad Portable Mode\n").map_err(|e| e.to_string())?;
-        let data_dir = ed.join("HexPad-Data");
-        let _ = std::fs::create_dir_all(&data_dir);
-    } else {
-        if flag.exists() {
-            std::fs::remove_file(&flag).map_err(|e| e.to_string())?;
-        }
-        let cfg = ed.join("hexpad-portable.json");
-        if cfg.exists() {
-            std::fs::remove_file(&cfg).map_err(|e| e.to_string())?;
-        }
-    }
+    v270::switch_mode_in(&ed, &fallback_base_dir(), enable)?;
     Ok(portable_status())
 }
 
@@ -2959,6 +2965,8 @@ pub fn run() {
             large_open, large_read_lines, large_line_for_offset, large_close, large_read_chunk,
             large_search, tail_read_append,
             portable_status, portable_toggle,
+            v270::portable_create_copy, v270::portable_open_folder, v270::plugin_storage_load, v270::plugin_storage_save,
+            v270::plugin_import_text, v270::plugin_export_text, v230::plugin_update_single, v230::plugin_catalog_i18n,
             snapshot_create, snapshot_list, snapshot_read, snapshot_delete,
             diagnostics_info, open_app_dir, reset_settings_file, validate_profile_bundle,
             v210::git_diff_hunks, v210::git_line_blame,
@@ -2966,7 +2974,7 @@ pub fn run() {
             v230::plugin_list_catalog, v230::plugin_install_from_catalog,
             v230::plugin_install_from_folder_or_file, v230::plugin_pick_package,
             v230::plugin_set_enabled, v230::plugin_uninstall,
-            v230::plugin_invoke_helper, v230::plugin_file_dialog, v230::snip_start, v230::snip_get_monitor_meta, v230::snip_get_monitor_image, v230::snip_commit_crop, v230::snip_cancel, v230::snip_take_result
+            v230::plugin_invoke_helper, v230::plugin_invoke_helper_async, v230::plugin_file_dialog, v230::snip_start, v230::snip_get_monitor_meta, v230::snip_get_monitor_image, v230::snip_commit_crop, v230::snip_cancel, v230::snip_take_result
         ])
         .build(tauri::generate_context!())
         .expect("error while building HexPad")

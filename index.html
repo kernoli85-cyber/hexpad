@@ -94,7 +94,7 @@
         <span id="st-pos">Ln 1, Col 1</span>
         <span id="st-chars">0 chars</span>
         <span id="st-bytes">0 B</span>
-        <button type="button" id="st-tail" class="st-pill" title="Toggle Live Log Tail">Log Tail</button>
+        <button type="button" id="st-tail" class="st-pill" title="Toggle Live Log Tail" data-i18n-title="Toggle Live Log Tail">Log Tail</button>
         <span id="st-fmt" class="st-fmt" title="Document Format">TEXT</span>
         <button type="button" id="st-eol" class="st-pill" title="Change Line Endings (EOL)">CRLF</button>
         <button type="button" id="st-enc" class="st-pill" title="Change or Reopen with Encoding">UTF-8</button>
@@ -143,10 +143,10 @@
                   <option value="light" data-i18n="Light">Light</option>
                   <option value="dark" data-i18n="Dark">Dark</option>
                   <option value="nord">Nord</option>
-                  <option value="solarized-dark">Solarized Dark</option>
-                  <option value="catppuccin-mocha">Catppuccin Mocha</option>
-                  <option value="paper-light">Paper Light</option>
-                  <option value="high-contrast">High Contrast</option>
+                  <option value="solarized-dark" data-i18n="Solarized Dark">Solarized Dark</option>
+                  <option value="catppuccin-mocha" data-i18n="Mocha Pastel">Mocha Pastel</option>
+                  <option value="paper-light" data-i18n="Paper Light">Paper Light</option>
+                  <option value="high-contrast" data-i18n="High Contrast">High Contrast</option>
                   <option value="custom" id="set-theme-custom" class="hidden" data-i18n="Custom theme">Custom theme</option>
                 </select>
               </label>
@@ -220,6 +220,7 @@
                 </span>
               </div>
               <div class="v18-set-subpath"><code id="set-portable-path">—</code></div>
+              <div class="v18-set-subpath"><span id="set-portable-msg" class="v18-muted"></span></div>
               <div class="set-row"><span data-i18n="Profile bundle (.hexpad-profile.json)">Profile bundle (.hexpad-profile.json)</span>
                 <span class="set-btns">
                   <button type="button" id="set-export" data-i18n="Export Profile…">Export Profile…</button>
@@ -229,14 +230,14 @@
               <div class="set-row">
                 <span>
                   <span data-i18n="Plugin API">Plugin API</span>
-                  <span class="v18-badge v18-badge-ok" style="margin-left:6px">v1.2.0 STABLE</span>
+                  <span class="v18-badge v18-badge-ok" style="margin-left:6px">v2.7.0</span>
                 </span>
                 <span class="set-btns">
                   <button type="button" id="set-plugin-manage" data-i18n="Manage Plugins…">Manage Plugins…</button>
                   <button type="button" id="set-plugin-reload" data-i18n="Reload">Reload</button>
                 </span>
               </div>
-              <div class="v18-set-subpath"><span id="set-plugin-api-summary" class="v18-muted">API v1.2.0 STABLE</span></div>
+              <div class="v18-set-subpath"><span id="set-plugin-api-summary" class="v18-muted">API v2.7.0</span></div>
               <div class="set-row"><span data-i18n="Snapshots & Recovery">Snapshots & Recovery</span>
                 <span class="set-btns">
                   <button type="button" id="set-open-snapshots" data-i18n="Version Snapshots…">Version Snapshots…</button>
@@ -344,9 +345,9 @@
     <div class="modal-backdrop hidden" id="about-modal">
       <div class="modal">
         <h2>HexPad</h2>
-        <p class="about" id="about-version"><strong>HexPad v2.6.4 — Lean Core &amp; Modular Plugin Ecosystem</strong></p>
+        <p class="about" id="about-version"><strong>HexPad v2.7.0 — Lean Core &amp; Modular Plugin Ecosystem</strong></p>
         <p class="about" data-i18n="A local-first text, Markdown, JSON, CSV & hex editor built with Tauri.">The Swiss-Army-Knife text, code, structured-data & dual-split hex editor built with Tauri.</p>
-        <p class="about v200-constitution"><strong>v2 Constitution:</strong> Everything works offline · No telemetry ever · Byte-faithful by default · Cross-platform (Windows, macOS, Linux) · Plugin API v1.2.0 STABLE.</p>
+        <p class="about v200-constitution"><strong>v2 Constitution:</strong> Everything works offline · No telemetry ever · Byte-faithful by default · Cross-platform (Windows, macOS, Linux) · Plugin API v2.7.0.</p>
         <div class="modal-actions"><button class="primary" id="about-ok" data-i18n="OK">OK</button></div>
       </div>
     </div>

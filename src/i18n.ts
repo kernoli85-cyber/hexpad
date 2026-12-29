@@ -1,3 +1,4 @@
+import { EXTRA_I18N } from "./i18n-extra";
 export type Lang = "en" | "de" | "fr" | "es" | "it" | "pl" | "nl" | "ru" | "zh" | "ja" | "pt" | "ko" | "tr";
 
 const SUPPORTED_LANGS: readonly Lang[] = ["en", "de", "fr", "es", "it", "pl", "nl", "ru", "zh", "ja", "pt", "ko", "tr"];
@@ -2708,12 +2709,42 @@ const DICTS: Record<Exclude<Lang, "en">, Record<string, string>> = {
   tr: TR,
 };
 
-export function setLang(l: Lang) { current = l; }
+const EXTRA_ORDER: Exclude<Lang, "en">[] = ["de", "fr", "es", "it", "pl", "nl", "ru", "zh", "ja", "pt", "ko", "tr"];
+for (const [key, row] of Object.entries(EXTRA_I18N)) {
+  const parts = row.split("|");
+  EXTRA_ORDER.forEach((l, i) => { if (parts[i] && !(key in DICTS[l])) DICTS[l][key] = parts[i]; });
+}
+
+/** Reverse lookup of strings handed out in the current language, used for live re-translation. */
+const emitted = new Map<string, string>();
+export function rememberTranslation(key: string, out: string) {
+  if (key && out && out.length < 400) emitted.set(out, key);
+}
+export function takeEmittedTranslations(): Map<string, string> {
+  const snap = new Map(emitted);
+  emitted.clear();
+  return snap;
+}
+
+const langListeners = new Set<(l: Lang) => void>();
+export function onLanguageChanged(fn: (l: Lang) => void): () => void {
+  langListeners.add(fn);
+  return () => { langListeners.delete(fn); };
+}
+export function notifyLanguageChanged() {
+  for (const fn of [...langListeners]) {
+    try { fn(current); } catch (e) { console.error(e); }
+  }
+  window.dispatchEvent(new CustomEvent("hexpad:language-changed", { detail: { lang: current } }));
+}
+
+export function setLang(l: Lang) { current = l; document.documentElement.lang = l; }
 export function currentLang(): Lang { return current; }
 
 export function t(s: string): string {
-  if (current === "en") return s;
-  return DICTS[current][s] ?? s;
+  const out = current === "en" ? s : (DICTS[current][s] ?? s);
+  rememberTranslation(s, out);
+  return out;
 }
 
 export function tf(s: string, vars: Record<string, string | number>): string {

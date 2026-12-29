@@ -1,3 +1,5 @@
+import { resolveThemeDefault } from "./v270";
+import { switchLanguageLive } from "./i18n-live";
 import { runSnipOverlayMode } from "./v260";
 import { ENCODING_OPTIONS, EOL_OPTIONS, openEncodingPopup, openEolPopup, closeStatusPopup, openDiffStudio, initSnippetsManager, type V151Snippet } from "./v151";
 import { LargeFileController, LiveLogTailController, renderHexValueInspector, humanSize, type LargeOpenResult } from "./v160";
@@ -11,7 +13,7 @@ import { marked } from "marked";
 import TurndownService from "turndown";
 import { gfm } from "turndown-plugin-gfm";
 import "./styles.css";
-import { t, tf, setLang, resolveLang, applyStaticI18n } from "./i18n";
+import { t, tf, setLang, currentLang, resolveLang, applyStaticI18n } from "./i18n";
 import {
   indentGuides, rainbowBrackets, altClickAddsCursor, addCursorDown, addCursorUp,
   attachMinimap, attachSticky, columnSelectDown, columnSelectUp, searchMatchField,
@@ -56,14 +58,14 @@ import {
   isDockPanelActiveVisible, isDockPanelOpen, openDockPanel, closeDockPanel,
 } from "./v220";
 import {
-  initV230, openPluginManager, getActivePluginMenuEntries, getPluginMenuItems, getPluginToolbarButtons, setOnPluginsChanged, v230PaletteItems,
+  initV230, openPluginManager, listInstalledPlugins, reloadAllInstalledPlugins, getActivePluginMenuEntries, getPluginMenuItems, getPluginToolbarButtons, setOnPluginsChanged, v230PaletteItems,
 } from "./v230";
 import {
   initV180,
   openSnapshotsModal, captureDocSnapshot,
   openDiagnosticsModal, openMacroModal, openJsonSchemaModal,
   getSavedMacros, setSavedMacros,
-  refreshSettingsLongevity, wireSettingsLongevityButtons, closeV180Modals,
+  refreshSettingsLongevity, wireSettingsLongevityButtons, closeV180Modals, setBeforePortableSwitch, setSettingsPluginHost,
   toggleMacroRecordingQuick, playLastMacroQuick,
 } from "./v180";
 import {
@@ -116,6 +118,7 @@ interface AppSettings {
   regexFind: boolean; minimap: boolean; stickyScroll: boolean; stickyMaxLines: number; shortcuts: Record<string, string>;
   plugins: Record<string, boolean>; gitGutter: boolean; diskDiffGutter: boolean;
   accentColor: string; customThemeJson: string;
+  defaultDarkTheme: string; defaultLightTheme: string;
 }
 interface BootState { crashed: boolean; crashReport: string | null }
 
@@ -227,6 +230,7 @@ const DEFAULTS: AppSettings = {
   regexFind: false, minimap: false, stickyScroll: false, stickyMaxLines: 3, shortcuts: {},
   plugins: {}, gitGutter: false, diskDiffGutter: true,
   accentColor: "", customThemeJson: "",
+  defaultDarkTheme: "", defaultLightTheme: "",
 };
 let settings: AppSettings = { ...DEFAULTS };
 const docs: Doc[] = [];
@@ -1201,6 +1205,7 @@ function renderLayout() {
       const pslot = document.createElement("div");
       pslot.id = "plugin-tabbar-slot";
       pslot.className = "g-plugin-bar hidden";
+      pslot.addEventListener("wheel", e => { if (pslot.scrollWidth > pslot.clientWidth && e.deltaY) { pslot.scrollLeft += e.deltaY; e.preventDefault(); } }, { passive: false });
       strip.appendChild(pslot);
     }
     strip.addEventListener("contextmenu", e => {
@@ -4084,6 +4089,7 @@ doc.hexBody.addEventListener("keydown", e => {
   saveSessionSoon();
   v12DocEvent("open", doc);
   applyPluginLang(doc);
+  queueMicrotask(() => notifyDockActiveDocChanged());
   return doc;  
 }
 
@@ -4989,8 +4995,12 @@ function updateThemeQuickButton() {
 }
 
 function toggleQuickTheme() {
-  settings.theme = effectiveDark() ? "light" : "dark";
+  const mode = effectiveDark() ? "light" : "dark";
+  const def = resolveThemeDefault(mode === "dark" ? settings.defaultDarkTheme : settings.defaultLightTheme, mode);
+  settings.theme = def.themeId;
+  if (def.customJson) settings.customThemeJson = def.customJson;
   applyTheme(settings.theme);
+  syncCustomThemeOption(settings.customThemeJson);
   const sel = document.getElementById("set-theme") as HTMLSelectElement | null;
   if (sel) sel.value = settings.theme;
   persistSettings();
@@ -5144,6 +5154,7 @@ async function openSettings(tab = "appearance") {
 }
 
 function closeModals() {
+  if (currentLang() !== resolveLang(settings.language)) applyLanguage();
   for (const id of ["settings-modal", "about-modal", "diff-modal", "snippets-modal", "palette-modal", "shortcuts-modal"]) {
     $("#" + id).classList.add("hidden");
   }
@@ -5153,16 +5164,24 @@ function closeModals() {
   closeV200Modals();
 }
 
-function applyLanguage() {
-  setLang(resolveLang(settings.language));
-  applyStaticI18n();
-  buildToolbar();
-  buildMenubarButtons();
-  updateToolbar();
-  updateThemeQuickButton();
-  refreshPluginDockI18n();
-  updateStatus();
-  rebuildAccelMap();
+function applyLanguage(lang: string = settings.language) {
+  switchLanguageLive(resolveLang(lang), () => {
+    applyStaticI18n();
+    buildToolbar();
+    buildMenubarButtons();
+    renderPluginToolbarSlot();
+    updateToolbar();
+    updateThemeQuickButton();
+    refreshPluginDockI18n();
+    updateStatus();
+    rebuildAccelMap();
+    renderTabs();
+    if (!$("#settings-modal").classList.contains("hidden")) {
+      syncCustomThemeOption(draftCustomThemeJson);
+      renderAccentSwatches(draftAccentColor);
+      void refreshSettingsLongevity();
+    }
+  });
   if (settings.tray && !safeMode) {
     invoke("set_tray", { enabled: true, showLabel: t("Show HexPad"), quitLabel: t("Exit HexPad") }).catch(() => {});
   }
@@ -6375,6 +6394,9 @@ $("#sc-filter").addEventListener("input", refreshShortcutsList);
     setThemeStatus(String(e), "err");
   }
 });
+ $("#set-lang").addEventListener("change", () => {
+  applyLanguage(($("#set-lang") as HTMLSelectElement).value);
+});
  $("#set-cancel").addEventListener("click", () => {
   applyTheme(settings.theme);
   closeModals();
@@ -6411,7 +6433,11 @@ getVersion().then(ver => {
 }).catch(() => {});
 for (const id of ["settings-modal", "about-modal", "diff-modal", "snippets-modal", "palette-modal", "shortcuts-modal"]) {
   const m = $("#" + id);
-  m.addEventListener("click", e => { if (e.target === m) m.classList.add("hidden"); });
+  m.addEventListener("click", e => {
+    if (e.target !== m) return;
+    m.classList.add("hidden");
+    if (id === "settings-modal" && currentLang() !== resolveLang(settings.language)) applyLanguage();
+  });
 }
 
 /* ---------- global key dispatch (registry) ---------- */
@@ -6447,6 +6473,11 @@ function openVisualThemeEditor() {
   openThemeEditor({
     currentThemeId: settings.theme,
     currentCustomJson: settings.customThemeJson,
+    defaults: { dark: settings.defaultDarkTheme || "", light: settings.defaultLightTheme || "" },
+    onSetDefault: (mode, value) => {
+      if (mode === "dark") settings.defaultDarkTheme = value; else settings.defaultLightTheme = value;
+      persistSettings();
+    },
     onApplyLive: (themeId, customJson) => {
       applyThemeEngine(themeId, settings.accentColor, customJson);
       for (const d of docs) d.editor.dispatch({ effects: d.compTheme.reconfigure(cmThemeExt()) });
@@ -6455,7 +6486,9 @@ function openVisualThemeEditor() {
     onCommit: (themeId, customJson) => {
       settings.theme = themeId;
       settings.customThemeJson = customJson;
+      draftCustomThemeJson = customJson;
       applyThemeEngine(settings.theme, settings.accentColor, settings.customThemeJson);
+      syncCustomThemeOption(customJson);
       for (const d of docs) d.editor.dispatch({ effects: d.compTheme.reconfigure(cmThemeExt()) });
       updateThemeQuickButton();
       persistSettings();
@@ -6780,6 +6813,11 @@ document.getElementById("set-theme-editor")?.addEventListener("click", () => {
     },
   });
   wireSettingsLongevityButtons();
+  setSettingsPluginHost({ list: listInstalledPlugins, manage: () => void openPluginManager(), reload: reloadAllInstalledPlugins });
+  setBeforePortableSwitch(async () => {
+    await invoke("save_settings", { settings }).catch(() => {});
+    await saveSessionNow();
+  });
   initV200({
     activeDoc: () => activeDoc() ?? null,
     getText: (d) => getText(d as Doc),
@@ -6930,6 +6968,24 @@ document.getElementById("set-theme-editor")?.addEventListener("click", () => {
     },
     toast: (msg, level) => showV200Toast(msg, level ?? "info"),
     pluginEnabled: (id) => settings.plugins[id] !== false,
+    listDocs: () => docs.filter(d => !d.pluginView).map(d => ({ id: d.id, name: d.name, path: d.path, format: d.format })),
+    getDocText: (id: number) => { const d = byId(id); return d ? getText(d) : ""; },
+    selectRange: (from: number, to: number) => {
+      const d = activeDoc();
+      if (!d) return;
+      const len = d.editor.state.doc.length;
+      const a = clamp(from, 0, len), b = clamp(to, 0, len);
+      d.editor.dispatch({ selection: { anchor: a, head: b }, effects: EditorView.scrollIntoView(a, { y: "center" }) });
+    },
+    renameViewTab: (id: number, name: string, path?: string | null) => {
+      const d = byId(id);
+      if (!d) return;
+      d.name = name;
+      if (path !== undefined) d.path = path;
+      renderTabs();
+      updateStatus();
+      updateToolbar();
+    },
   });
   setOnPluginsChanged(() => { buildMenubarButtons(); renderPluginToolbarSlot(); });
   void initV230();

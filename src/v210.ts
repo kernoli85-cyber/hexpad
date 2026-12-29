@@ -21,7 +21,8 @@ import {
   type AllowedThemeVar,
   type HexPadTheme,
 } from "./v15";
-import { t } from "./i18n";
+import { t, tf, onLanguageChanged } from "./i18n";
+import { choiceDialog, encodeThemeDefault, modeLabel, resolveThemeDefault, themeKey, type ThemeDefaults } from "./v270";
 
 function esc(s: string): string {
   return s.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]!));
@@ -306,6 +307,8 @@ export interface ThemeEditorCallbacks {
   onCommit: (themeId: string, customJson: string) => void;
   onExportJson?: (json: string, suggestedName: string) => Promise<void> | void;
   onImportJson?: () => Promise<string | null>;
+  defaults?: ThemeDefaults;
+  onSetDefault?: (mode: "dark" | "light", value: string) => void;
 }
 
 export function openThemeEditor(cb: ThemeEditorCallbacks): void {
@@ -329,8 +332,8 @@ export function openThemeEditor(cb: ThemeEditorCallbacks): void {
   }
 
   const allBuiltins: HexPadTheme[] = [
-    { id: "dark", name: "Dark (Default)", base: "dark", vars: { ...DEFAULT_DARK_VARS }, accent: DEFAULT_DARK_VARS["--accent"] },
-    { id: "light", name: "Light (Default)", base: "light", vars: { ...DEFAULT_LIGHT_VARS }, accent: DEFAULT_LIGHT_VARS["--accent"] },
+    { id: "dark", name: "Classic Dark", base: "dark", vars: { ...DEFAULT_DARK_VARS }, accent: DEFAULT_DARK_VARS["--accent"] },
+    { id: "light", name: "Classic Light", base: "light", vars: { ...DEFAULT_LIGHT_VARS }, accent: DEFAULT_LIGHT_VARS["--accent"] },
     ...BUILTIN_THEMES.map(bt => ({
       ...bt,
       vars: { ...(bt.base === "dark" ? DEFAULT_DARK_VARS : DEFAULT_LIGHT_VARS), ...bt.vars },
@@ -338,7 +341,8 @@ export function openThemeEditor(cb: ThemeEditorCallbacks): void {
   ];
 
   let selectedIsCustom = cb.currentThemeId === "custom" && customThemes.length > 0;
-  let selectedId = selectedIsCustom ? customThemes[0].id : (allBuiltins.some(b => b.id === cb.currentThemeId) ? cb.currentThemeId : "dark");
+  const curCustom = cb.currentCustomJson ? parseAndValidateThemeJson(cb.currentCustomJson) : null;
+  let selectedId = selectedIsCustom ? (curCustom?.ok ? curCustom.theme.id : customThemes[0].id) : (allBuiltins.some(b => b.id === cb.currentThemeId) ? cb.currentThemeId : "dark");
 
   const getSelectedTheme = (): HexPadTheme => {
     if (selectedIsCustom) {
@@ -349,6 +353,31 @@ export function openThemeEditor(cb: ThemeEditorCallbacks): void {
 
   let working: HexPadTheme = structuredClone(getSelectedTheme());
   let statusMsg = "";
+  const defs: ThemeDefaults = { dark: cb.defaults?.dark ?? "", light: cb.defaults?.light ?? "" };
+  const isDefault = (th: HexPadTheme, custom: boolean) => resolveThemeDefault(defs[th.base], th.base).key === themeKey(th, custom);
+  const displayName = (th: HexPadTheme, custom: boolean) => custom ? th.name : t(th.name);
+  const storeWorking = () => {
+    if (!selectedIsCustom) return;
+    const idx = customThemes.findIndex(x => x.id === working.id);
+    if (idx >= 0) customThemes[idx] = structuredClone(working);
+    saveCustomThemes(customThemes);
+  };
+  const setAsDefault = () => {
+    storeWorking();
+    const val = encodeThemeDefault(working, selectedIsCustom);
+    defs[working.base] = val;
+    cb.onSetDefault?.(working.base, val);
+  };
+  const commitWorking = () => {
+    if (selectedIsCustom) {
+      storeWorking();
+      cb.onCommit("custom", JSON.stringify(working));
+    } else {
+      cb.onCommit(working.id, cb.currentCustomJson);
+    }
+  };
+  const itemMeta = (th: HexPadTheme, custom: boolean) =>
+    `<span class="te-ibase">${isDefault(th, custom) ? `<span class="te-def" title="${esc(tf("{mode} default", { mode: modeLabel(th.base) }))}">★</span> ` : ""}${esc(modeLabel(th.base))}</span>`;
 
   const pushLivePreview = () => {
     if (selectedIsCustom) {
@@ -366,7 +395,7 @@ export function openThemeEditor(cb: ThemeEditorCallbacks): void {
     const isEditable = selectedIsCustom;
 
     host!.innerHTML = `
-      <div class="modal te-modal" role="dialog" aria-modal="true" aria-label="Theme Editor">
+      <div class="modal te-modal" role="dialog" aria-modal="true" aria-label="${esc(t("Theme Editor"))}">
         <div class="te-head">
           <div>
             <h2>${esc(t("Theme Editor"))}</h2>
@@ -386,7 +415,7 @@ export function openThemeEditor(cb: ThemeEditorCallbacks): void {
                 <button type="button" class="te-item ${selectedIsCustom && selectedId === th.id ? "active" : ""}" data-kind="custom" data-id="${esc(th.id)}">
                   <span class="te-dot" style="background:${esc(th.vars["--accent"] || th.accent || "#4cc2ff")}"></span>
                   <span class="te-iname">${esc(th.name)}</span>
-                  <span class="te-ibase">${th.base}</span>
+                  ${itemMeta(th, true)}
                 </button>
               `).join("") : `<div class="te-empty">${esc(t("No custom themes yet. Click + New or Clone."))}</div>`}
             </div>
@@ -395,8 +424,8 @@ export function openThemeEditor(cb: ThemeEditorCallbacks): void {
               ${allBuiltins.map(th => `
                 <button type="button" class="te-item ${!selectedIsCustom && selectedId === th.id ? "active" : ""}" data-kind="builtin" data-id="${esc(th.id)}">
                   <span class="te-dot" style="background:${esc(th.vars["--accent"] || th.accent || "#4cc2ff")}"></span>
-                  <span class="te-iname">${esc(th.name)}</span>
-                  <span class="te-ibase">${th.base}</span>
+                  <span class="te-iname">${esc(t(th.name))}</span>
+                  ${itemMeta(th, false)}
                 </button>
               `).join("")}
             </div>
@@ -405,13 +434,13 @@ export function openThemeEditor(cb: ThemeEditorCallbacks): void {
             <div class="te-meta-row">
               <label class="te-name-wrap">
                 <span>${esc(t("Name"))}</span>
-                <input id="te-name" type="text" value="${esc(working.name)}" ${isEditable ? "" : "disabled"} />
+                <input id="te-name" type="text" value="${esc(displayName(working, isEditable))}" ${isEditable ? "" : "disabled"} />
               </label>
               <label class="te-base-wrap">
                 <span>${esc(t("Base"))}</span>
                 <select id="te-base" ${isEditable ? "" : "disabled"}>
-                  <option value="dark" ${working.base === "dark" ? "selected" : ""}>Dark</option>
-                  <option value="light" ${working.base === "light" ? "selected" : ""}>Light</option>
+                  <option value="dark" ${working.base === "dark" ? "selected" : ""}>${esc(t("Dark"))}</option>
+                  <option value="light" ${working.base === "light" ? "selected" : ""}>${esc(t("Light"))}</option>
                 </select>
               </label>
               ${!isEditable ? `<button type="button" id="te-clone-inline" class="primary">${esc(t("Clone to Edit"))}</button>` : `
@@ -422,7 +451,7 @@ export function openThemeEditor(cb: ThemeEditorCallbacks): void {
 
             <div class="te-preview" style="background:${esc(working.vars["--editor-bg"] || defaults["--editor-bg"])}; color:${esc(working.vars["--text"] || defaults["--text"])}; border-color:${esc(working.vars["--border"] || defaults["--border"])};">
               <div class="te-prev-gutter" style="background:${esc(working.vars["--gutter-bg"] || defaults["--gutter-bg"])}; color:${esc(working.vars["--gutter-fg"] || defaults["--gutter-fg"])}; border-color:${esc(working.vars["--border"] || defaults["--border"])};">1<br>2<br>3<br>4<br>5</div>
-              <pre class="te-prev-code"><span style="color:${esc(working.vars["--syn-comment"] || defaults["--syn-comment"])}">// HexPad v2.1.0 Live Syntax Preview</span>
+              <pre class="te-prev-code"><span style="color:${esc(working.vars["--syn-comment"] || defaults["--syn-comment"])}">// HexPad</span>
 <span style="color:${esc(working.vars["--syn-keyword"] || defaults["--syn-keyword"])}">export function</span> <span style="color:${esc(working.vars["--syn-function"] || defaults["--syn-function"])}">greet</span>(user: <span style="color:${esc(working.vars["--syn-type"] || defaults["--syn-type"])}">User</span>) {
   <span style="color:${esc(working.vars["--syn-keyword"] || defaults["--syn-keyword"])}">const</span> count <span style="color:${esc(working.vars["--syn-operator"] || defaults["--syn-operator"])}">=</span> <span style="color:${esc(working.vars["--syn-number"] || defaults["--syn-number"])}">42</span>;
   <span style="color:${esc(working.vars["--syn-keyword"] || defaults["--syn-keyword"])}">return</span> { <span style="color:${esc(working.vars["--syn-property"] || defaults["--syn-property"])}">msg</span>: <span style="color:${esc(working.vars["--syn-string"] || defaults["--syn-string"])}">"Hello HexPad"</span>, count };
@@ -439,7 +468,7 @@ export function openThemeEditor(cb: ThemeEditorCallbacks): void {
                       const hexVal = normalizeHexForPicker(val, defaults[v.key]);
                       return `
                         <div class="te-var-row">
-                          <span class="te-var-lbl" title="${esc(v.key)}">${esc(v.label)}</span>
+                          <span class="te-var-lbl" title="${esc(v.key)}">${esc(t(v.label))}</span>
                           <input type="color" class="te-color" data-var="${esc(v.key)}" value="${esc(hexVal)}" ${isEditable ? "" : "disabled"} />
                           <input type="text" class="te-hex" data-var="${esc(v.key)}" value="${esc(val)}" ${isEditable ? "" : "disabled"} spellcheck="false" />
                         </div>
@@ -454,6 +483,7 @@ export function openThemeEditor(cb: ThemeEditorCallbacks): void {
         </div>
         <div class="modal-actions te-footer">
           <div class="te-foot-left">
+            <button type="button" id="te-default" class="primary" title="${esc(tf("Use as {mode} default", { mode: modeLabel(working.base) }))}">${esc(t("Set as Default"))}</button>
             <button type="button" id="te-export">${esc(t("Export JSON…"))}</button>
             <button type="button" id="te-import">${esc(t("Import JSON…"))}</button>
           </div>
@@ -470,7 +500,7 @@ export function openThemeEditor(cb: ThemeEditorCallbacks): void {
       const baseDefaults = src.base === "dark" ? DEFAULT_DARK_VARS : DEFAULT_LIGHT_VARS;
       const cloned: HexPadTheme = {
         id,
-        name: newName || `${src.name} (Custom)`,
+        name: newName || `${displayName(src, selectedIsCustom)} (${t("Custom")})`,
         base: src.base,
         accent: src.vars["--accent"] || src.accent || baseDefaults["--accent"],
         vars: { ...baseDefaults, ...src.vars },
@@ -480,7 +510,7 @@ export function openThemeEditor(cb: ThemeEditorCallbacks): void {
       selectedIsCustom = true;
       selectedId = cloned.id;
       working = structuredClone(cloned);
-      statusMsg = `Created "${cloned.name}" — edits apply live.`;
+      statusMsg = tf("Created \"{name}\" — edits apply live.", { name: cloned.name });
       pushLivePreview();
       render();
     };
@@ -502,7 +532,7 @@ export function openThemeEditor(cb: ThemeEditorCallbacks): void {
         name: "My Theme",
         base: working.base,
         vars: { ...(working.base === "dark" ? DEFAULT_DARK_VARS : DEFAULT_LIGHT_VARS) },
-      }, `My Theme ${customThemes.length + 1}`);
+      }, `${t("My Theme")} ${customThemes.length + 1}`);
     });
 
     host!.querySelector("#te-clone")?.addEventListener("click", () => cloneTheme(working));
@@ -510,7 +540,7 @@ export function openThemeEditor(cb: ThemeEditorCallbacks): void {
 
     host!.querySelector("#te-name")?.addEventListener("input", e => {
       if (!selectedIsCustom) return;
-      working.name = (e.target as HTMLInputElement).value.slice(0, 60) || "Custom Theme";
+      working.name = (e.target as HTMLInputElement).value.slice(0, 60) || t("Custom theme");
       const idx = customThemes.findIndex(x => x.id === working.id);
       if (idx >= 0) customThemes[idx].name = working.name;
       saveCustomThemes(customThemes);
@@ -530,13 +560,16 @@ export function openThemeEditor(cb: ThemeEditorCallbacks): void {
       const d = working.base === "dark" ? DEFAULT_DARK_VARS : DEFAULT_LIGHT_VARS;
       working.vars = { ...d };
       working.accent = d["--accent"];
-      statusMsg = "Reset colors to base defaults.";
+      statusMsg = t("Reset colors to base defaults.");
       pushLivePreview();
       render();
     });
 
     host!.querySelector("#te-delete")?.addEventListener("click", () => {
       if (!selectedIsCustom) return;
+      for (const m of ["dark", "light"] as const) {
+        if (resolveThemeDefault(defs[m], m).key === themeKey(working, true)) { defs[m] = ""; cb.onSetDefault?.(m, ""); }
+      }
       customThemes = customThemes.filter(x => x.id !== working.id);
       saveCustomThemes(customThemes);
       if (customThemes.length) {
@@ -547,7 +580,7 @@ export function openThemeEditor(cb: ThemeEditorCallbacks): void {
         selectedId = "dark";
       }
       working = structuredClone(getSelectedTheme());
-      statusMsg = "Deleted custom theme.";
+      statusMsg = t("Deleted custom theme.");
       pushLivePreview();
       render();
     });
@@ -582,7 +615,7 @@ export function openThemeEditor(cb: ThemeEditorCallbacks): void {
         const key = inp.dataset.var as AllowedThemeVar;
         const val = inp.value.trim();
         if (!isSafeColorValue(val)) {
-          statusMsg = `Invalid color for ${key}: "${val}"`;
+          statusMsg = tf("Invalid color for {key}: \"{val}\"", { key, val });
           return;
         }
         const colInp = host!.querySelector<HTMLInputElement>(`.te-color[data-var="${key}"]`);
@@ -595,9 +628,9 @@ export function openThemeEditor(cb: ThemeEditorCallbacks): void {
       const json = JSON.stringify(working, null, 2);
       if (cb.onExportJson) {
         await cb.onExportJson(json, `${working.id}.hexpad-theme.json`);
-        statusMsg = "Theme JSON exported.";
+        statusMsg = t("Theme JSON exported.");
       } else {
-        try { await navigator.clipboard.writeText(json); statusMsg = "Theme JSON copied to clipboard."; } catch { statusMsg = "Export ready."; }
+        try { await navigator.clipboard.writeText(json); statusMsg = t("Theme JSON copied to clipboard."); } catch { statusMsg = t("Export ready."); }
       }
       render();
     });
@@ -613,12 +646,13 @@ export function openThemeEditor(cb: ThemeEditorCallbacks): void {
         return;
       }
       cloneTheme(res.theme, res.theme.name);
-      statusMsg = `Imported "${res.theme.name}".`;
+      statusMsg = tf("Imported \"{name}\".", { name: res.theme.name });
       render();
     });
 
+    const finish = () => { offLang(); host!.classList.add("hidden"); };
     const closeModal = (revert: boolean) => {
-      host!.classList.add("hidden");
+      finish();
       if (revert) {
         cb.onApplyLive(cb.currentThemeId, cb.currentCustomJson);
       }
@@ -626,19 +660,34 @@ export function openThemeEditor(cb: ThemeEditorCallbacks): void {
 
     host!.querySelector("#te-close-x")?.addEventListener("click", () => closeModal(true));
     host!.querySelector("#te-cancel")?.addEventListener("click", () => closeModal(true));
-    host!.querySelector("#te-activate")?.addEventListener("click", () => {
-      if (selectedIsCustom) {
-        const idx = customThemes.findIndex(x => x.id === working.id);
-        if (idx >= 0) customThemes[idx] = structuredClone(working);
-        saveCustomThemes(customThemes);
-        cb.onCommit("custom", JSON.stringify(working));
-      } else {
-        cb.onCommit(working.id, cb.currentCustomJson);
+    host!.querySelector("#te-default")?.addEventListener("click", () => {
+      setAsDefault();
+      commitWorking();
+      cb.currentThemeId = selectedIsCustom ? "custom" : working.id;
+      if (selectedIsCustom) cb.currentCustomJson = JSON.stringify(working);
+      statusMsg = tf("\"{name}\" is now the {mode} default.", { name: displayName(working, selectedIsCustom), mode: modeLabel(working.base) });
+      render();
+    });
+    host!.querySelector("#te-activate")?.addEventListener("click", async () => {
+      if (!isDefault(working, selectedIsCustom)) {
+        const mode = modeLabel(working.base);
+        const pick = await choiceDialog(
+          t("Activate Theme"),
+          tf("\"{name}\" is not your {mode} default. It will only stay active until you switch between light and dark mode.", { name: displayName(working, selectedIsCustom), mode }),
+          [{ id: "ok", label: t("OK") }, { id: "default", label: tf("Set as {mode} default", { mode }), primary: true }],
+          "te-temp-dialog",
+        );
+        if (!pick) return;
+        if (pick === "default") setAsDefault();
+      } else if (selectedIsCustom) {
+        setAsDefault();
       }
-      host!.classList.add("hidden");
+      commitWorking();
+      finish();
     });
   };
 
+  const offLang = onLanguageChanged(() => render());
   render();
 }
 

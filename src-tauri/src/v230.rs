@@ -34,6 +34,8 @@ pub struct PluginManifest {
     pub icon: String,
     #[serde(default)]
     pub author: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_api: Option<String>,
 }
 
 fn default_kind() -> String { "js".to_string() }
@@ -123,6 +125,9 @@ const OFFICIAL_PLUGIN_IDS: &[&str] = &[
     "sqlite-browser",
     "archive-inspector",
     "http-scratchpad",
+    "hash-encoding",
+    "data-tree",
+    "diff-compare",
 ];
 
 fn is_official_plugin_id(id: &str) -> bool {
@@ -186,6 +191,8 @@ struct HexpadPluginBundle {
     code: String,
     #[serde(default)]
     helper_base64: Option<String>,
+    #[serde(default)]
+    assets: HashMap<String, String>,
 }
 
 pub fn is_valid_plugin_id(id: &str) -> bool {
@@ -489,11 +496,34 @@ pub fn install_from_bundle_file(
     if !is_safe_filename(&bundle.manifest.entry) {
         return Err("Invalid plugin entry filename".to_string());
     }
+    for name in bundle.assets.keys() {
+        if !is_safe_filename(name) || name == "manifest.json" || name == &bundle.manifest.entry {
+            return Err(format!("Invalid asset filename in bundle: {name}"));
+        }
+    }
     let dst = user_plugins_dir(app_dir).join(&bundle.manifest.id);
+    // Keep an existing native helper when an update package ships only the script.
+    let kept_helper = bundle.manifest.helper.as_deref()
+        .filter(|_| bundle.helper_base64.is_none())
+        .and_then(|h| resolve_installed_dir_for(app_dir, bundled_plugins_dir().as_deref(), &bundle.manifest.id).ok()
+            .and_then(|d| resolve_helper_path(&d, h)))
+        .and_then(|p| Some((p.file_name()?.to_os_string(), fs::read(&p).ok()?)));
     if dst.exists() {
         let _ = fs::remove_dir_all(&dst);
     }
     fs::create_dir_all(&dst).map_err(|e| format!("Cannot create plugin dir: {e}"))?;
+    if let Some((n, bytes)) = kept_helper {
+        let hp = dst.join(n);
+        fs::write(&hp, bytes).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&hp, fs::Permissions::from_mode(0o755));
+        }
+    }
+    for (name, content) in &bundle.assets {
+        fs::write(dst.join(name), content).map_err(|e| e.to_string())?;
+    }
 
     let manifest_json = serde_json::to_string_pretty(&bundle.manifest).map_err(|e| e.to_string())?;
     fs::write(dst.join("manifest.json"), manifest_json).map_err(|e| e.to_string())?;
@@ -658,6 +688,11 @@ pub fn plugin_list_catalog() -> Result<Vec<CatalogPluginEntry>, String> {
 }
 
 #[tauri::command]
+pub fn plugin_catalog_i18n() -> Option<String> {
+    find_catalog_dir().and_then(|d| fs::read_to_string(d.join("catalog-i18n.json")).ok())
+}
+
+#[tauri::command]
 pub fn plugin_install_from_catalog(plugin_id: String) -> Result<InstalledPluginInfo, String> {
     if !is_valid_plugin_id(&plugin_id) {
         return Err(format!("Invalid plugin id: {plugin_id}"));
@@ -696,6 +731,37 @@ pub fn plugin_install_from_folder_or_file(path: String) -> Result<InstalledPlugi
     }
 }
 
+/// Update exactly one installed plugin from a .hexpad-plugin package or a folder.
+pub fn update_single_for(app_dir: &Path, bundled_dir: Option<&Path>, plugin_id: &str, path: &Path) -> Result<InstalledPluginInfo, String> {
+    let cur_dir = resolve_installed_dir_for(app_dir, bundled_dir, plugin_id)?;
+    let cur_ver = read_manifest_version(&cur_dir).unwrap_or_default();
+    let manifest: PluginManifest = if path.is_dir() {
+        let raw = fs::read_to_string(path.join("manifest.json")).map_err(|e| format!("Missing manifest.json: {e}"))?;
+        serde_json::from_str(&raw).map_err(|e| format!("Invalid manifest.json: {e}"))?
+    } else {
+        let raw = fs::read_to_string(path).map_err(|e| format!("Cannot read plugin package: {e}"))?;
+        serde_json::from_str::<HexpadPluginBundle>(&raw).map_err(|e| format!("Invalid .hexpad-plugin package JSON: {e}"))?.manifest
+    };
+    if manifest.id != plugin_id {
+        return Err(format!("This package is for '{}', not '{plugin_id}'.", manifest.id));
+    }
+    if !semver_gt(&manifest.version, &cur_ver) {
+        return Err(format!("Package version {} is not newer than installed {}.", manifest.version, cur_ver));
+    }
+    if let Some(req) = manifest.min_api.as_deref() {
+        if semver_gt(req, env!("CARGO_PKG_VERSION")) {
+            return Err(format!("This plugin requires HexPad {req} or newer."));
+        }
+    }
+    if path.is_dir() { install_from_source_dir(app_dir, path) } else { install_from_bundle_file(app_dir, path) }
+}
+
+#[tauri::command]
+pub fn plugin_update_single(plugin_id: String, path: String) -> Result<InstalledPluginInfo, String> {
+    let bdir = bundled_plugins_dir();
+    update_single_for(&crate::app_dir(), bdir.as_deref(), &plugin_id, Path::new(&path))
+}
+
 #[tauri::command]
 pub fn plugin_pick_package() -> Result<Option<String>, String> {
     let picked = rfd::FileDialog::new()
@@ -720,6 +786,17 @@ pub fn plugin_set_enabled(plugin_id: String, enabled: bool) -> Result<bool, Stri
 #[tauri::command]
 pub fn plugin_uninstall(plugin_id: String) -> Result<bool, String> {
     uninstall_for(&crate::app_dir(), &plugin_id)
+}
+
+#[tauri::command]
+pub async fn plugin_invoke_helper_async(
+    plugin_id: String,
+    action: String,
+    payload: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || plugin_invoke_helper(plugin_id, action, payload))
+        .await
+        .map_err(|e| format!("Helper worker failed: {e}"))?
 }
 
 #[tauri::command]
@@ -798,7 +875,7 @@ pub fn plugin_invoke_helper(
         s
     });
 
-    let timeout_secs = if action == "download_models" { 180 } else { 60 };
+    let timeout_secs = if action.starts_with("download_") { 300 } else if action.starts_with("recognize_") { 120 } else { 60 };
     let deadline = Instant::now() + Duration::from_secs(timeout_secs);
     loop {
         match child.try_wait() {
@@ -1240,6 +1317,28 @@ pub fn snip_take_result() -> Result<Option<String>, String> {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn single_plugin_update_requires_same_id_and_newer_version() {
+        let base = std::env::temp_dir().join(format!("hexpad_upd_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let app = base.join("app");
+        let bundled = base.join("bundled");
+        std::fs::create_dir_all(bundled.join("regex-lab")).unwrap();
+        std::fs::write(bundled.join("regex-lab/manifest.json"), r#"{"id":"regex-lab","name":"R","version":"2.8.0"}"#).unwrap();
+        std::fs::write(bundled.join("regex-lab/plugin.js"), "").unwrap();
+        let pkg = base.join("p.hexpad-plugin");
+        let mk = |id: &str, v: &str| format!(r#"{{"manifest":{{"id":"{id}","name":"R","version":"{v}"}},"code":"//x","assets":{{"i18n.json":"{{}}"}}}}"#);
+        std::fs::write(&pkg, mk("csv-tools", "9.0.0")).unwrap();
+        assert!(super::update_single_for(&app, Some(&bundled), "regex-lab", &pkg).is_err());
+        std::fs::write(&pkg, mk("regex-lab", "2.8.0")).unwrap();
+        assert!(super::update_single_for(&app, Some(&bundled), "regex-lab", &pkg).is_err());
+        std::fs::write(&pkg, mk("regex-lab", "2.8.1")).unwrap();
+        let info = super::update_single_for(&app, Some(&bundled), "regex-lab", &pkg).unwrap();
+        assert_eq!(info.version, "2.8.1");
+        assert!(app.join("plugins/regex-lab/i18n.json").is_file());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     #[test]
     fn installer_selection_sync_removes_deselected_and_keeps_third_party() {
         let base = std::env::temp_dir().join(format!("hexpad_sync_test_{}", std::process::id()));

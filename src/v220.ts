@@ -1,6 +1,7 @@
 // HexPad v2.6.4 — Plugin API v1.2.0 STABLE Host: Modern Multi-Panel Dock & Tab-View Infrastructure
 // Side Dock: vertical rows | Bottom Dock: horizontal columns | Drag & Drop | Minimize | Close | Splitters
 import { t } from "./i18n";
+import { pluginT } from "./plugin-i18n";
 
 export type DockSide = "right" | "bottom" | "left";
 
@@ -11,6 +12,7 @@ export interface DockPanelDef {
   side: DockSide;
   defaultSize?: number;
   render: (host: HTMLElement, ctx: V220Ctx) => void;
+  pluginId?: string;
 }
 
 export interface PluginViewDef {
@@ -19,6 +21,7 @@ export interface PluginViewDef {
   badge?: string;
   extensions?: string[];
   render: (host: HTMLElement, doc: V220ViewDoc, ctx: V220Ctx) => void;
+  pluginId?: string;
 }
 
 export interface V220ViewDoc {
@@ -232,8 +235,8 @@ function renderStatusItems() {
       btn.addEventListener("click", () => item.onClick?.());
       bar.appendChild(btn);
     }
-    btn.textContent = item.text;
-    if (item.title) btn.title = item.title;
+    btn.textContent = pluginT(item.text);
+    if (item.title) btn.title = pluginT(item.title);
   }
 }
 
@@ -253,7 +256,7 @@ export function getPluginContextMenuItems(
   for (const m of contextMenus.values()) {
     if (m.target !== target) continue;
     if (m.when && !m.when(doc)) continue;
-    out.push({ label: m.label, action: m.action });
+    out.push({ label: pluginT(m.label), action: m.action });
   }
   return out;
 }
@@ -488,7 +491,7 @@ function renderDockSide(side: "right" | "bottom") {
     hdr.innerHTML = `
       <span class="v220-panel-grip" aria-hidden="true">⋮⋮</span>
       <span class="v220-panel-icon">${p.icon}</span>
-      <span class="v220-panel-title">${escHtml(p.title)}</span>
+      <span class="v220-panel-title">${escHtml(pluginT(p.title, undefined, p.pluginId))}</span>
       <div class="v220-panel-acts">
         <button type="button" class="v220-panel-act" data-act="move" title="${escHtml(moveLabel)}">${moveGlyph}</button>
         <button type="button" class="v220-panel-act" data-act="min" title="${escHtml(isMin ? t("Expand panel") : t("Minimize panel"))}">${isMin ? "▸" : "▾"}</button>
@@ -646,6 +649,38 @@ export function notifyDockActiveDocChanged() {
   }
 }
 
+/** Re-render open dock panels in the new language, keeping user input. */
+export function refreshDocksForLanguage() {
+  renderStatusItems();
+  for (const side of ["right", "bottom"] as const) {
+    const host = document.getElementById(side === "right" ? "dock-right" : "dock-bottom");
+    if (!host || !dockState[side].openIds.length) continue;
+    const saved = new Map<string, { v: string; c?: boolean }>();
+    const scrolls = new Map<string, number>();
+    host.querySelectorAll<HTMLElement>(".v220-panel-card").forEach(card => {
+      const pid = card.dataset.panelId || "";
+      const body = card.querySelector<HTMLElement>(".v220-panel-body");
+      if (body) scrolls.set(pid, body.scrollTop);
+      card.querySelectorAll<HTMLInputElement>("input[id], textarea[id], select[id]").forEach(el => {
+        if (el.type === "file") return;
+        saved.set(pid + "#" + el.id, { v: el.value, c: el.type === "checkbox" || el.type === "radio" ? el.checked : undefined });
+      });
+    });
+    renderDockSide(side);
+    host.querySelectorAll<HTMLElement>(".v220-panel-card").forEach(card => {
+      const pid = card.dataset.panelId || "";
+      card.querySelectorAll<HTMLInputElement>("input[id], textarea[id], select[id]").forEach(el => {
+        const s = saved.get(pid + "#" + el.id);
+        if (!s) return;
+        if (s.c !== undefined) el.checked = s.c;
+        else if (el.value !== s.v) el.value = s.v;
+      });
+      const body = card.querySelector<HTMLElement>(".v220-panel-body");
+      if (body) body.scrollTop = scrolls.get(pid) ?? 0;
+    });
+  }
+}
+
 export async function openNativePlugin(pluginId: string): Promise<void> {
   if (!ctx) return;
   if (dockPanels.has(pluginId)) {
@@ -658,7 +693,7 @@ export async function openNativePlugin(pluginId: string): Promise<void> {
     (pluginId === "pdf-studio" && v.id === "pdf-viewer")
   );
   if (viewMatch) {
-    ctx.openPluginViewTab({ viewId: viewMatch.id, name: viewMatch.title, badge: viewMatch.badge });
+    ctx.openPluginViewTab({ viewId: viewMatch.id, name: pluginT(viewMatch.title, undefined, viewMatch.pluginId), badge: viewMatch.badge });
     return;
   }
   ctx.toast(`Plugin "${pluginId}" is not installed or disabled. Open Plugins & Extensions to install it.`, "warn");

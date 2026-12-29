@@ -103,7 +103,7 @@ export const BUILTIN_THEMES: readonly HexPadTheme[] = [
   },
   {
     id: "catppuccin-mocha",
-    name: "Catppuccin Mocha",
+    name: "Mocha Pastel",
     base: "dark",
     accent: "#cba6f7",
     vars: {

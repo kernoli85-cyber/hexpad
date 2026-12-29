@@ -1,4 +1,4 @@
-import { currentLang, t, type Lang } from "./i18n";
+import { currentLang, rememberTranslation, t, type Lang } from "./i18n";
 
 const LANG_INDEX: Record<Exclude<Lang, "en">, number> = {
   de: 0, fr: 1, es: 2, it: 3, pl: 4, nl: 5,
@@ -1243,15 +1243,35 @@ const PLUGIN_DICT: Record<string, readonly string[]> = {
   ],
 };
 
-export function pluginT(key: string, fallback?: string): string {
+/** Per-plugin dictionaries shipped as i18n.json inside each plugin package. */
+const pluginDicts = new Map<string, Record<string, readonly string[]>>();
+const mergedDict = new Map<string, readonly string[]>();
+
+export function registerPluginDict(pluginId: string, raw: unknown) {
+  if (!raw || typeof raw !== "object") return;
+  const dict: Record<string, readonly string[]> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    const row = typeof v === "string" ? v.split("|") : Array.isArray(v) ? v.map(String) : null;
+    if (row) { dict[k] = row; mergedDict.set(k, row); }
+  }
+  pluginDicts.set(pluginId, dict);
+}
+
+export function pluginT(key: string, fallback?: string, pluginId?: string): string {
   const lang = currentLang();
-  if (lang === "en") return fallback ?? key;
-  const row = PLUGIN_DICT[key];
+  if (lang === "en") {
+    const out = fallback ?? key;
+    rememberTranslation(key, out);
+    return out;
+  }
+  const row = (pluginId ? pluginDicts.get(pluginId)?.[key] : undefined) ?? mergedDict.get(key) ?? PLUGIN_DICT[key];
   if (row) {
     const idx = LANG_INDEX[lang];
-    if (idx !== undefined && row[idx]) return row[idx];
+    if (idx !== undefined && row[idx]) { rememberTranslation(key, row[idx]); return row[idx]; }
   }
   const core = t(key);
   if (core !== key) return core;
-  return fallback ?? key;
+  const out = fallback ?? key;
+  rememberTranslation(key, out);
+  return out;
 }

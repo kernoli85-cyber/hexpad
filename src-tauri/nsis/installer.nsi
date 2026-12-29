@@ -271,9 +271,61 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
   !insertmacro MUI_PAGE_LICENSE "${LICENSE}"
 !endif
 
+; 2b. HexPad v2.7.0: Installed vs. Portable
+Var HexPadPortable
+Var HexPadModeInstalledRadio
+Var HexPadModePortableRadio
+Var HexPadSavedInstDir
+Page custom PageHexPadMode PageLeaveHexPadMode
+
+Function PageHexPadMode
+  ${IfThen} $PassiveMode = 1 ${|} Abort ${|}
+  ${IfThen} $UpdateMode = 1 ${|} Abort ${|}
+  !insertmacro MUI_HEADER_TEXT "$(HexPadMode0)" "$(HexPadMode1)"
+  nsDialogs::Create 1018
+  Pop $0
+  ${IfThen} $(^RTL) = 1 ${|} nsDialogs::SetRTL $(^RTL) ${|}
+  ${NSD_CreateRadioButton} 10u 20u -10u 30u "$(HexPadMode2)"
+  Pop $HexPadModeInstalledRadio
+  Push $HexPadModeInstalledRadio
+  Call HexPadRadioMultilineTop
+  ${NSD_CreateRadioButton} 10u 56u -10u 30u "$(HexPadMode3)"
+  Pop $HexPadModePortableRadio
+  Push $HexPadModePortableRadio
+  Call HexPadRadioMultilineTop
+  ${If} $HexPadPortable = 1
+    ${NSD_Check} $HexPadModePortableRadio
+  ${Else}
+    ${NSD_Check} $HexPadModeInstalledRadio
+  ${EndIf}
+  nsDialogs::Show
+FunctionEnd
+
+Function PageLeaveHexPadMode
+  ${NSD_GetState} $HexPadModePortableRadio $0
+  ${If} $0 == ${BST_CHECKED}
+    ${If} $HexPadPortable <> 1
+      StrCpy $HexPadSavedInstDir $INSTDIR
+      StrCpy $INSTDIR "$PROFILE\HexPad-Portable"
+    ${EndIf}
+    StrCpy $HexPadPortable 1
+  ${Else}
+    ${If} $HexPadPortable = 1
+    ${AndIf} $HexPadSavedInstDir != ""
+      StrCpy $INSTDIR $HexPadSavedInstDir
+    ${EndIf}
+    StrCpy $HexPadPortable 0
+  ${EndIf}
+FunctionEnd
+
+Function SkipIfPassiveOrPortable
+  ${IfThen} $PassiveMode = 1 ${|} Abort ${|}
+  ${IfThen} $HexPadPortable = 1 ${|} Abort ${|}
+FunctionEnd
+
 ; 3. Install mode (if it is set to `both`)
 !if "${INSTALLMODE}" == "both"
-  !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
+  !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassiveOrPortable
   !insertmacro MULTIUSER_PAGE_INSTALLMODE
 !endif
 
@@ -298,6 +350,7 @@ Function HexPadRadioMultilineTop
 FunctionEnd
 
 Function PageReinstall
+  ${IfThen} $HexPadPortable = 1 ${|} Abort ${|}
   ; Uninstall previous WiX installation if exists.
   ;
   ; A WiX installer stores the installation info in registry
@@ -520,7 +573,7 @@ FunctionEnd
 ; 6. Start menu shortcut page
 Var AppStartMenuFolder
 !if "${STARTMENUFOLDER}" != ""
-  !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
+  !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassiveOrPortable
   !define MUI_STARTMENUPAGE_DEFAULTFOLDER "${STARTMENUFOLDER}"
 !else
   !define MUI_PAGE_CUSTOMFUNCTION_PRE Skip
@@ -603,7 +656,66 @@ FunctionEnd
   !include "{{this}}"
 {{/each}}
 
+LangString HexPadMode0 ${LANG_ENGLISH} "Installation type"
+LangString HexPadMode1 ${LANG_ENGLISH} "Choose how HexPad should be set up."
+LangString HexPadMode2 ${LANG_ENGLISH} "Installed (recommended) — Start menu entry, file associations and uninstaller."
+LangString HexPadMode3 ${LANG_ENGLISH} "Portable — everything stays in one folder, no system changes."
+LangString HexPadMode0 ${LANG_GERMAN} "Installationsart"
+LangString HexPadMode1 ${LANG_GERMAN} "Wähle, wie HexPad eingerichtet werden soll."
+LangString HexPadMode2 ${LANG_GERMAN} "Installiert (empfohlen) — Startmenü-Eintrag, Dateizuordnungen und Deinstallation."
+LangString HexPadMode3 ${LANG_GERMAN} "Portabel — alles bleibt in einem Ordner, keine Systemänderungen."
+LangString HexPadMode0 ${LANG_FRENCH} "Type d'installation"
+LangString HexPadMode1 ${LANG_FRENCH} "Choisissez comment installer HexPad."
+LangString HexPadMode2 ${LANG_FRENCH} "Installé (recommandé) — menu Démarrer, associations de fichiers et désinstallation."
+LangString HexPadMode3 ${LANG_FRENCH} "Portable — tout reste dans un seul dossier, sans modification du système."
+LangString HexPadMode0 ${LANG_SPANISH} "Tipo de instalación"
+LangString HexPadMode1 ${LANG_SPANISH} "Elige cómo configurar HexPad."
+LangString HexPadMode2 ${LANG_SPANISH} "Instalado (recomendado) — menú Inicio, asociaciones de archivos y desinstalador."
+LangString HexPadMode3 ${LANG_SPANISH} "Portátil — todo queda en una carpeta, sin cambios en el sistema."
+LangString HexPadMode0 ${LANG_ITALIAN} "Tipo di installazione"
+LangString HexPadMode1 ${LANG_ITALIAN} "Scegli come configurare HexPad."
+LangString HexPadMode2 ${LANG_ITALIAN} "Installato (consigliato) — menu Start, associazioni file e disinstallazione."
+LangString HexPadMode3 ${LANG_ITALIAN} "Portatile — tutto resta in una cartella, nessuna modifica al sistema."
+LangString HexPadMode0 ${LANG_POLISH} "Typ instalacji"
+LangString HexPadMode1 ${LANG_POLISH} "Wybierz sposób konfiguracji HexPad."
+LangString HexPadMode2 ${LANG_POLISH} "Zainstalowany (zalecane) — menu Start, skojarzenia plików i deinstalator."
+LangString HexPadMode3 ${LANG_POLISH} "Przenośny — wszystko w jednym folderze, bez zmian w systemie."
+LangString HexPadMode0 ${LANG_DUTCH} "Installatietype"
+LangString HexPadMode1 ${LANG_DUTCH} "Kies hoe HexPad wordt ingesteld."
+LangString HexPadMode2 ${LANG_DUTCH} "Geïnstalleerd (aanbevolen) — Startmenu, bestandskoppelingen en verwijderprogramma."
+LangString HexPadMode3 ${LANG_DUTCH} "Draagbaar — alles blijft in één map, geen systeemwijzigingen."
+LangString HexPadMode0 ${LANG_RUSSIAN} "Тип установки"
+LangString HexPadMode1 ${LANG_RUSSIAN} "Выберите способ установки HexPad."
+LangString HexPadMode2 ${LANG_RUSSIAN} "Установка (рекомендуется) — меню Пуск, ассоциации файлов и удаление."
+LangString HexPadMode3 ${LANG_RUSSIAN} "Портативный — всё в одной папке, без изменений системы."
+LangString HexPadMode0 ${LANG_SIMPCHINESE} "安装类型"
+LangString HexPadMode1 ${LANG_SIMPCHINESE} "选择 HexPad 的安装方式。"
+LangString HexPadMode2 ${LANG_SIMPCHINESE} "安装版（推荐）— 开始菜单、文件关联和卸载程序。"
+LangString HexPadMode3 ${LANG_SIMPCHINESE} "便携版 — 所有内容保存在一个文件夹中，不修改系统。"
+LangString HexPadMode0 ${LANG_JAPANESE} "インストールの種類"
+LangString HexPadMode1 ${LANG_JAPANESE} "HexPad のセットアップ方法を選択してください。"
+LangString HexPadMode2 ${LANG_JAPANESE} "インストール（推奨）— スタートメニュー、ファイルの関連付け、アンインストーラー。"
+LangString HexPadMode3 ${LANG_JAPANESE} "ポータブル — すべて 1 つのフォルダーに保存し、システムを変更しません。"
+LangString HexPadMode0 ${LANG_PORTUGUESE} "Tipo de instalação"
+LangString HexPadMode1 ${LANG_PORTUGUESE} "Escolha como o HexPad será configurado."
+LangString HexPadMode2 ${LANG_PORTUGUESE} "Instalado (recomendado) — menu Iniciar, associações de arquivos e desinstalador."
+LangString HexPadMode3 ${LANG_PORTUGUESE} "Portátil — tudo fica em uma pasta, sem alterações no sistema."
+LangString HexPadMode0 ${LANG_KOREAN} "설치 유형"
+LangString HexPadMode1 ${LANG_KOREAN} "HexPad 설치 방식을 선택하세요."
+LangString HexPadMode2 ${LANG_KOREAN} "설치형(권장) — 시작 메뉴, 파일 연결 및 제거 프로그램."
+LangString HexPadMode3 ${LANG_KOREAN} "포터블 — 모든 항목이 한 폴더에 저장되며 시스템을 변경하지 않습니다."
+LangString HexPadMode0 ${LANG_TURKISH} "Kurulum türü"
+LangString HexPadMode1 ${LANG_TURKISH} "HexPad'in nasıl kurulacağını seçin."
+LangString HexPadMode2 ${LANG_TURKISH} "Kurulu (önerilen) — Başlat menüsü, dosya ilişkilendirmeleri ve kaldırıcı."
+LangString HexPadMode3 ${LANG_TURKISH} "Taşınabilir — her şey tek klasörde kalır, sistem değiştirilmez."
+
 Function .onInit
+  ${GetOptions} $CMDLINE "/XPORTABLE" $HexPadPortable
+  ${IfNot} ${Errors}
+    StrCpy $HexPadPortable 1
+  ${Else}
+    StrCpy $HexPadPortable 0
+  ${EndIf}
   ${GetOptions} $CMDLINE "/P" $PassiveMode
   ${IfNot} ${Errors}
     StrCpy $PassiveMode 1
@@ -625,6 +737,10 @@ Function .onInit
 
   !insertmacro SetContext
 
+  StrCpy $HexPadSavedInstDir ""
+  ${If} $INSTDIR != "${PLACEHOLDER_INSTALL_DIR}"
+    StrCpy $HexPadSavedInstDir $INSTDIR
+  ${EndIf}
   ${If} $INSTDIR == "${PLACEHOLDER_INSTALL_DIR}"
     ; Set default install location
     !if "${INSTALLMODE}" == "perMachine"
@@ -650,6 +766,14 @@ Function .onInit
   !if "${INSTALLMODE}" == "both"
     !insertmacro MULTIUSER_INIT
   !endif
+  ${If} $HexPadPortable = 1
+    ${If} $HexPadSavedInstDir == ""
+      StrCpy $INSTDIR "$PROFILE\HexPad-Portable"
+    ${Else}
+      StrCpy $INSTDIR $HexPadSavedInstDir
+    ${EndIf}
+  ${EndIf}
+  StrCpy $HexPadSavedInstDir ""
 FunctionEnd
 
 
@@ -795,6 +919,7 @@ Section "HexPad Core (Required)" SecCore
     File /a "/oname={{this}}" "{{no-escape @key}}"
   {{/each}}
 
+  ${If} $HexPadPortable <> 1
   ; Create file associations
   {{#each file_associations as |association| ~}}
     {{#each association.ext as |ext| ~}}
@@ -868,6 +993,16 @@ Section "HexPad Core (Required)" SecCore
   !ifmacrodef NSIS_HOOK_POSTINSTALL
     !insertmacro NSIS_HOOK_POSTINSTALL
   !endif
+  Delete "$INSTDIR\portable.flag"
+  ${Else}
+    CreateDirectory "$INSTDIR\HexPad-Data"
+    ClearErrors
+    FileOpen $0 "$INSTDIR\portable.flag" w
+    ${IfNot} ${Errors}
+      FileWrite $0 "HexPad Portable Mode$\n"
+      FileClose $0
+    ${EndIf}
+  ${EndIf}
 
   ; Auto close this page for passive mode
   ${If} $PassiveMode = 1
@@ -876,93 +1011,184 @@ Section "HexPad Core (Required)" SecCore
   ; Copy lightweight official plugin catalog metadata
   SetOutPath "$INSTDIR\official-plugins"
   File "..\..\..\..\..\official-plugins\catalog.json"
+  File "..\..\..\..\..\official-plugins\catalog-i18n.json"
   SetOutPath "$INSTDIR"
 SectionEnd
 
-Section "Text & Dev Plugins (JS, ~50 KB)" SecJsPlugins
+SectionGroup "Text && Dev Plugins" SecGrpJs
+Section "Regex Lab" SecP_regex_lab
   RMDir /r "$INSTDIR\plugins\regex-lab"
   SetOutPath "$INSTDIR\plugins\regex-lab"
   File "..\..\..\..\..\official-plugins\regex-lab\manifest.json"
   File "..\..\..\..\..\official-plugins\regex-lab\plugin.js"
+  File "..\..\..\..\..\official-plugins\regex-lab\i18n.json"
+  File "..\..\..\..\..\official-plugins\regex-lab\CHANGELOG.md"
+  File "..\..\..\..\..\official-plugins\regex-lab\README.md"
+  SetOutPath "$INSTDIR"
+SectionEnd
+
+Section "Format Converter" SecP_format_converter
   RMDir /r "$INSTDIR\plugins\format-converter"
   SetOutPath "$INSTDIR\plugins\format-converter"
   File "..\..\..\..\..\official-plugins\format-converter\manifest.json"
   File "..\..\..\..\..\official-plugins\format-converter\plugin.js"
+  File "..\..\..\..\..\official-plugins\format-converter\i18n.json"
+  File "..\..\..\..\..\official-plugins\format-converter\CHANGELOG.md"
+  File "..\..\..\..\..\official-plugins\format-converter\README.md"
+  SetOutPath "$INSTDIR"
+SectionEnd
+
+Section "CSV Power-Tools" SecP_csv_tools
   RMDir /r "$INSTDIR\plugins\csv-tools"
   SetOutPath "$INSTDIR\plugins\csv-tools"
   File "..\..\..\..\..\official-plugins\csv-tools\manifest.json"
   File "..\..\..\..\..\official-plugins\csv-tools\plugin.js"
+  File "..\..\..\..\..\official-plugins\csv-tools\i18n.json"
+  File "..\..\..\..\..\official-plugins\csv-tools\CHANGELOG.md"
+  File "..\..\..\..\..\official-plugins\csv-tools\README.md"
+  SetOutPath "$INSTDIR"
+SectionEnd
+
+Section "Text Toolbox" SecP_text_toolbox
   RMDir /r "$INSTDIR\plugins\text-toolbox"
   SetOutPath "$INSTDIR\plugins\text-toolbox"
   File "..\..\..\..\..\official-plugins\text-toolbox\manifest.json"
   File "..\..\..\..\..\official-plugins\text-toolbox\plugin.js"
+  File "..\..\..\..\..\official-plugins\text-toolbox\i18n.json"
+  File "..\..\..\..\..\official-plugins\text-toolbox\CHANGELOG.md"
+  File "..\..\..\..\..\official-plugins\text-toolbox\README.md"
+  SetOutPath "$INSTDIR"
+SectionEnd
+
+Section "Markdown Live-TOC && Diagrams" SecP_markdown_toc
   RMDir /r "$INSTDIR\plugins\markdown-toc"
   SetOutPath "$INSTDIR\plugins\markdown-toc"
   File "..\..\..\..\..\official-plugins\markdown-toc\manifest.json"
   File "..\..\..\..\..\official-plugins\markdown-toc\plugin.js"
+  File "..\..\..\..\..\official-plugins\markdown-toc\i18n.json"
+  File "..\..\..\..\..\official-plugins\markdown-toc\CHANGELOG.md"
+  File "..\..\..\..\..\official-plugins\markdown-toc\README.md"
+  SetOutPath "$INSTDIR"
+SectionEnd
+
+Section "Hex Structure Templates" SecP_hex_templates
   RMDir /r "$INSTDIR\plugins\hex-templates"
   SetOutPath "$INSTDIR\plugins\hex-templates"
   File "..\..\..\..\..\official-plugins\hex-templates\manifest.json"
   File "..\..\..\..\..\official-plugins\hex-templates\plugin.js"
+  File "..\..\..\..\..\official-plugins\hex-templates\i18n.json"
+  File "..\..\..\..\..\official-plugins\hex-templates\CHANGELOG.md"
+  File "..\..\..\..\..\official-plugins\hex-templates\README.md"
   SetOutPath "$INSTDIR"
 SectionEnd
 
-Section "Office Studio (.xlsx / .docx)" SecOffice
+Section "Hash && Encoding" SecP_hash_encoding
+  RMDir /r "$INSTDIR\plugins\hash-encoding"
+  SetOutPath "$INSTDIR\plugins\hash-encoding"
+  File "..\..\..\..\..\official-plugins\hash-encoding\manifest.json"
+  File "..\..\..\..\..\official-plugins\hash-encoding\plugin.js"
+  File "..\..\..\..\..\official-plugins\hash-encoding\i18n.json"
+  File "..\..\..\..\..\official-plugins\hash-encoding\CHANGELOG.md"
+  File "..\..\..\..\..\official-plugins\hash-encoding\README.md"
+  SetOutPath "$INSTDIR"
+SectionEnd
+
+Section "Data Tree" SecP_data_tree
+  RMDir /r "$INSTDIR\plugins\data-tree"
+  SetOutPath "$INSTDIR\plugins\data-tree"
+  File "..\..\..\..\..\official-plugins\data-tree\manifest.json"
+  File "..\..\..\..\..\official-plugins\data-tree\plugin.js"
+  File "..\..\..\..\..\official-plugins\data-tree\i18n.json"
+  File "..\..\..\..\..\official-plugins\data-tree\CHANGELOG.md"
+  File "..\..\..\..\..\official-plugins\data-tree\README.md"
+  SetOutPath "$INSTDIR"
+SectionEnd
+
+Section "Diff && Compare" SecP_diff_compare
+  RMDir /r "$INSTDIR\plugins\diff-compare"
+  SetOutPath "$INSTDIR\plugins\diff-compare"
+  File "..\..\..\..\..\official-plugins\diff-compare\manifest.json"
+  File "..\..\..\..\..\official-plugins\diff-compare\plugin.js"
+  File "..\..\..\..\..\official-plugins\diff-compare\i18n.json"
+  File "..\..\..\..\..\official-plugins\diff-compare\CHANGELOG.md"
+  File "..\..\..\..\..\official-plugins\diff-compare\README.md"
+  SetOutPath "$INSTDIR"
+SectionEnd
+SectionGroupEnd
+
+Section "Office Studio (.xlsx / .docx)" SecP_office_studio
   RMDir /r "$INSTDIR\plugins\office-studio"
   SetOutPath "$INSTDIR\plugins\office-studio"
   File "..\..\..\..\..\official-plugins\office-studio\manifest.json"
   File "..\..\..\..\..\official-plugins\office-studio\plugin.js"
+  File "..\..\..\..\..\official-plugins\office-studio\i18n.json"
+  File "..\..\..\..\..\official-plugins\office-studio\CHANGELOG.md"
+  File "..\..\..\..\..\official-plugins\office-studio\README.md"
   File "..\..\..\..\..\official-plugins\office-studio\hexpad-plugin-office.exe"
   SetOutPath "$INSTDIR"
 SectionEnd
 
-Section "PDF Studio (.pdf)" SecPdf
+Section "PDF Studio (.pdf)" SecP_pdf_studio
   RMDir /r "$INSTDIR\plugins\pdf-studio"
   SetOutPath "$INSTDIR\plugins\pdf-studio"
   File "..\..\..\..\..\official-plugins\pdf-studio\manifest.json"
   File "..\..\..\..\..\official-plugins\pdf-studio\plugin.js"
+  File "..\..\..\..\..\official-plugins\pdf-studio\i18n.json"
+  File "..\..\..\..\..\official-plugins\pdf-studio\CHANGELOG.md"
+  File "..\..\..\..\..\official-plugins\pdf-studio\README.md"
   File "..\..\..\..\..\official-plugins\pdf-studio\pdf.min.mjs"
   File "..\..\..\..\..\official-plugins\pdf-studio\pdf.worker.min.mjs"
   File "..\..\..\..\..\official-plugins\pdf-studio\hexpad-plugin-pdf.exe"
   SetOutPath "$INSTDIR"
 SectionEnd
 
-Section "Local Offline OCR" SecOcr
+Section "Local Offline OCR" SecP_local_ocr
   RMDir /r "$INSTDIR\plugins\local-ocr"
   SetOutPath "$INSTDIR\plugins\local-ocr"
   File "..\..\..\..\..\official-plugins\local-ocr\manifest.json"
   File "..\..\..\..\..\official-plugins\local-ocr\plugin.js"
+  File "..\..\..\..\..\official-plugins\local-ocr\i18n.json"
+  File "..\..\..\..\..\official-plugins\local-ocr\CHANGELOG.md"
+  File "..\..\..\..\..\official-plugins\local-ocr\README.md"
   File "..\..\..\..\..\official-plugins\local-ocr\hexpad-plugin-ocr.exe"
   SetOutPath "$INSTDIR"
 SectionEnd
 
-Section "SQLite Browser (.db / .sqlite)" SecSqlite
+Section "SQLite Browser (.db / .sqlite)" SecP_sqlite_browser
   RMDir /r "$INSTDIR\plugins\sqlite-browser"
   SetOutPath "$INSTDIR\plugins\sqlite-browser"
   File "..\..\..\..\..\official-plugins\sqlite-browser\manifest.json"
   File "..\..\..\..\..\official-plugins\sqlite-browser\plugin.js"
+  File "..\..\..\..\..\official-plugins\sqlite-browser\i18n.json"
+  File "..\..\..\..\..\official-plugins\sqlite-browser\CHANGELOG.md"
+  File "..\..\..\..\..\official-plugins\sqlite-browser\README.md"
   File "..\..\..\..\..\official-plugins\sqlite-browser\hexpad-plugin-sqlite.exe"
   SetOutPath "$INSTDIR"
 SectionEnd
 
-Section "Archive Inspector (.zip / .tar.gz)" SecArchive
+Section "Archive Inspector (.zip / .tar.gz)" SecP_archive_inspector
   RMDir /r "$INSTDIR\plugins\archive-inspector"
   SetOutPath "$INSTDIR\plugins\archive-inspector"
   File "..\..\..\..\..\official-plugins\archive-inspector\manifest.json"
   File "..\..\..\..\..\official-plugins\archive-inspector\plugin.js"
+  File "..\..\..\..\..\official-plugins\archive-inspector\i18n.json"
+  File "..\..\..\..\..\official-plugins\archive-inspector\CHANGELOG.md"
+  File "..\..\..\..\..\official-plugins\archive-inspector\README.md"
   File "..\..\..\..\..\official-plugins\archive-inspector\hexpad-plugin-archive.exe"
   SetOutPath "$INSTDIR"
 SectionEnd
 
-Section "HTTP / REST Scratchpad (.http)" SecHttp
+Section "HTTP / REST Scratchpad (.http)" SecP_http_scratchpad
   RMDir /r "$INSTDIR\plugins\http-scratchpad"
   SetOutPath "$INSTDIR\plugins\http-scratchpad"
   File "..\..\..\..\..\official-plugins\http-scratchpad\manifest.json"
   File "..\..\..\..\..\official-plugins\http-scratchpad\plugin.js"
+  File "..\..\..\..\..\official-plugins\http-scratchpad\i18n.json"
+  File "..\..\..\..\..\official-plugins\http-scratchpad\CHANGELOG.md"
+  File "..\..\..\..\..\official-plugins\http-scratchpad\README.md"
   File "..\..\..\..\..\official-plugins\http-scratchpad\hexpad-plugin-http.exe"
   SetOutPath "$INSTDIR"
 SectionEnd
-
 
 ; HexPad v2.6.4: Remove deselected official plugins & write .installer-selection.json for AppData sync
 Section "-SyncPluginSelection" SecSyncPluginSelection
@@ -970,58 +1196,95 @@ Section "-SyncPluginSelection" SecSyncPluginSelection
   StrCpy $R1 "" ; selected JSON array items
   StrCpy $R2 "" ; deselected JSON array items
 
-  ${If} ${SectionIsSelected} ${SecJsPlugins}
-    StrCpy $R1 '$R1"regex-lab","format-converter","csv-tools","text-toolbox","markdown-toc","hex-templates",'
+  ${If} ${SectionIsSelected} ${SecP_regex_lab}
+    StrCpy $R1 '$R1"regex-lab",'
   ${Else}
     RMDir /r "$INSTDIR\plugins\regex-lab"
-    RMDir /r "$INSTDIR\plugins\format-converter"
-    RMDir /r "$INSTDIR\plugins\csv-tools"
-    RMDir /r "$INSTDIR\plugins\text-toolbox"
-    RMDir /r "$INSTDIR\plugins\markdown-toc"
-    RMDir /r "$INSTDIR\plugins\hex-templates"
-    StrCpy $R2 '$R2"regex-lab","format-converter","csv-tools","text-toolbox","markdown-toc","hex-templates",'
+    StrCpy $R2 '$R2"regex-lab",'
   ${EndIf}
-
-  ${If} ${SectionIsSelected} ${SecOffice}
+  ${If} ${SectionIsSelected} ${SecP_format_converter}
+    StrCpy $R1 '$R1"format-converter",'
+  ${Else}
+    RMDir /r "$INSTDIR\plugins\format-converter"
+    StrCpy $R2 '$R2"format-converter",'
+  ${EndIf}
+  ${If} ${SectionIsSelected} ${SecP_csv_tools}
+    StrCpy $R1 '$R1"csv-tools",'
+  ${Else}
+    RMDir /r "$INSTDIR\plugins\csv-tools"
+    StrCpy $R2 '$R2"csv-tools",'
+  ${EndIf}
+  ${If} ${SectionIsSelected} ${SecP_text_toolbox}
+    StrCpy $R1 '$R1"text-toolbox",'
+  ${Else}
+    RMDir /r "$INSTDIR\plugins\text-toolbox"
+    StrCpy $R2 '$R2"text-toolbox",'
+  ${EndIf}
+  ${If} ${SectionIsSelected} ${SecP_markdown_toc}
+    StrCpy $R1 '$R1"markdown-toc",'
+  ${Else}
+    RMDir /r "$INSTDIR\plugins\markdown-toc"
+    StrCpy $R2 '$R2"markdown-toc",'
+  ${EndIf}
+  ${If} ${SectionIsSelected} ${SecP_hex_templates}
+    StrCpy $R1 '$R1"hex-templates",'
+  ${Else}
+    RMDir /r "$INSTDIR\plugins\hex-templates"
+    StrCpy $R2 '$R2"hex-templates",'
+  ${EndIf}
+  ${If} ${SectionIsSelected} ${SecP_office_studio}
     StrCpy $R1 '$R1"office-studio",'
   ${Else}
     RMDir /r "$INSTDIR\plugins\office-studio"
     StrCpy $R2 '$R2"office-studio",'
   ${EndIf}
-
-  ${If} ${SectionIsSelected} ${SecPdf}
+  ${If} ${SectionIsSelected} ${SecP_pdf_studio}
     StrCpy $R1 '$R1"pdf-studio",'
   ${Else}
     RMDir /r "$INSTDIR\plugins\pdf-studio"
     StrCpy $R2 '$R2"pdf-studio",'
   ${EndIf}
-
-  ${If} ${SectionIsSelected} ${SecOcr}
+  ${If} ${SectionIsSelected} ${SecP_local_ocr}
     StrCpy $R1 '$R1"local-ocr",'
   ${Else}
     RMDir /r "$INSTDIR\plugins\local-ocr"
     StrCpy $R2 '$R2"local-ocr",'
   ${EndIf}
-
-  ${If} ${SectionIsSelected} ${SecSqlite}
+  ${If} ${SectionIsSelected} ${SecP_sqlite_browser}
     StrCpy $R1 '$R1"sqlite-browser",'
   ${Else}
     RMDir /r "$INSTDIR\plugins\sqlite-browser"
     StrCpy $R2 '$R2"sqlite-browser",'
   ${EndIf}
-
-  ${If} ${SectionIsSelected} ${SecArchive}
+  ${If} ${SectionIsSelected} ${SecP_archive_inspector}
     StrCpy $R1 '$R1"archive-inspector",'
   ${Else}
     RMDir /r "$INSTDIR\plugins\archive-inspector"
     StrCpy $R2 '$R2"archive-inspector",'
   ${EndIf}
-
-  ${If} ${SectionIsSelected} ${SecHttp}
+  ${If} ${SectionIsSelected} ${SecP_http_scratchpad}
     StrCpy $R1 '$R1"http-scratchpad",'
   ${Else}
     RMDir /r "$INSTDIR\plugins\http-scratchpad"
     StrCpy $R2 '$R2"http-scratchpad",'
+  ${EndIf}
+  ${If} ${SectionIsSelected} ${SecP_hash_encoding}
+    StrCpy $R1 '$R1"hash-encoding",'
+  ${Else}
+    RMDir /r "$INSTDIR\plugins\hash-encoding"
+    StrCpy $R2 '$R2"hash-encoding",'
+  ${EndIf}
+  ${If} ${SectionIsSelected} ${SecP_data_tree}
+    StrCpy $R1 '$R1"data-tree",'
+  ${Else}
+    RMDir /r "$INSTDIR\plugins\data-tree"
+    StrCpy $R2 '$R2"data-tree",'
+  ${EndIf}
+  ${If} ${SectionIsSelected} ${SecP_diff_compare}
+    StrCpy $R1 '$R1"diff-compare",'
+  ${Else}
+    RMDir /r "$INSTDIR\plugins\diff-compare"
+    StrCpy $R2 '$R2"diff-compare",'
   ${EndIf}
 
   ; Trim trailing commas from $R1 and $R2
@@ -1049,13 +1312,22 @@ SectionEnd
 
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
   !insertmacro MUI_DESCRIPTION_TEXT ${SecCore} "Lean HexPad Core editor: Text, Dual-Hex, Large-File Streaming, Diff Studio, Git-Gutter, Theme Editor & Plugin Manager."
-  !insertmacro MUI_DESCRIPTION_TEXT ${SecJsPlugins} "6 lightweight JS plugins (~50 KB): Regex Lab, Format Converter, CSV Power-Tools, Text Toolbox, Markdown TOC & Hex Templates."
-  !insertmacro MUI_DESCRIPTION_TEXT ${SecOffice} "Native Excel (.xlsx) and Word (.docx) editor tabs."
-  !insertmacro MUI_DESCRIPTION_TEXT ${SecPdf} "Native PDF text inspector & export tab."
-  !insertmacro MUI_DESCRIPTION_TEXT ${SecOcr} "Offline neural OCR engine for images & screenshots."
-  !insertmacro MUI_DESCRIPTION_TEXT ${SecSqlite} "Native SQLite (.db/.sqlite) browser & read-only SQL runner."
-  !insertmacro MUI_DESCRIPTION_TEXT ${SecArchive} "Native ZIP / TAR / TAR.GZ archive browser."
-  !insertmacro MUI_DESCRIPTION_TEXT ${SecHttp} "Docked HTTP / REST client for .http files."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecGrpJs} "Lightweight text and developer plugins."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecP_regex_lab} "v2.8.0 — Live regex tester with presets, saved patterns, match highlighting, replace preview and a cheat sheet."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecP_format_converter} "v3.0.0 — Two-way conversion between JSON, YAML, TOML, XML, INI, CSV, TSV, Properties and NDJSON, plus Base64, URL and Hex."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecP_csv_tools} "v2.8.0 — Inspect, sort, filter, clean and reshape CSV data and export it to JSON, Markdown, HTML or SQL."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecP_text_toolbox} "v2.8.0 — Over 30 text transforms for lines, case and cleanup, plus prefix/suffix, line filters, wrapping and inserts."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecP_markdown_toc} "v2.8.0 — Clickable Markdown outline with TOC insertion, task list, link overview, table tools and offline Mermaid diagrams."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecP_hex_templates} "v3.0.0 — Inspect binary file structures with 18 built-in templates and create, edit, import and export your own."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecP_office_studio} "v2.6.5 — WYSIWYG Word (.docx) editor and multi-sheet Excel (.xlsx) spreadsheet with a live formula engine."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecP_pdf_studio} "v2.8.0 — PDF viewer and page toolkit with multi-page selection, per-page rotation, reordering, extraction, splitting and merging."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecP_local_ocr} "v2.8.0 — Offline neural OCR with optional language packs for many scripts and RAM-only screen snipping."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecP_sqlite_browser} "v3.0.0 — Create, browse and edit SQLite databases with inline row editing, SQL console, import/export and optional password encryption."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecP_archive_inspector} "v2.7.0 — Browse ZIP, TAR and TAR.GZ archives, preview files and extract them safely."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecP_http_scratchpad} "v2.8.0 — HTTP/REST client with headers, variables, saved requests, history and .http and cURL import/export."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecP_hash_encoding} "v1.0.0 — Hashes and HMAC, encoding and decoding, JWT decoding, password generation and timestamp conversion."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecP_data_tree} "v1.0.0 — Explore JSON, XML and NDJSON as a collapsible tree with search and path queries."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecP_diff_compare} "v1.0.0 — Compare two open tabs or files line by line and export a unified diff."
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
 Function .onInstSuccess
@@ -1283,6 +1555,7 @@ Function CreateOrUpdateStartMenuShortcut
 FunctionEnd
 
 Function CreateOrUpdateDesktopShortcut
+  ${IfThen} $HexPadPortable = 1 ${|} Return ${|}
   ; We used to use product name as MAINBINARYNAME
   ; migrate old shortcuts to target the new MAINBINARYNAME
   !insertmacro IsShortcutTarget "$DESKTOP\${PRODUCTNAME}.lnk" "$INSTDIR\$OldMainBinaryName"

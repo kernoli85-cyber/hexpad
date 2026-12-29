@@ -1,6 +1,6 @@
 import { startScreenSnip } from "./v260";
-import { t, currentLang } from "./i18n";
-import { pluginT } from "./plugin-i18n";
+import { t, tf, currentLang, onLanguageChanged } from "./i18n";
+import { pluginT, registerPluginDict } from "./plugin-i18n";
 // HexPad v2.3.0 — Modular Plugin Manager & Dynamic Plugin Runtime
 // Core starts with 0 hardcoded plugins; installed plugins load dynamically from plugins/<id>/
 
@@ -21,6 +21,7 @@ import {
   openDockPanel,
   openNativePlugin,
   getV220Ctx,
+  refreshDocksForLanguage,
   type DockPanelDef,
   type PluginViewDef,
   type StatusItemDef,
@@ -104,6 +105,7 @@ interface LoadedPluginRecord {
   commands: { label: string; run: () => void }[];
   menuItems: PluginMenuItemDef[];
   toolbarButtons: PluginToolbarButtonDef[];
+  langHandlers: ((lang: string) => void)[];
 }
 
 const isTauri = () => typeof (window as any).__TAURI_INTERNALS__ !== "undefined";
@@ -147,10 +149,10 @@ export function isModularPluginActive(pluginId: string): boolean {
 
 export function v230PaletteItems(): { label: string; run: () => void }[] {
   const out: { label: string; run: () => void }[] = [
-    { label: "Plugins: Manage & Install Plugins…", run: () => void openPluginManager() },
+    { label: t("Plugins: Manage & Install Plugins…"), run: () => void openPluginManager() },
   ];
   for (const rec of loadedPlugins.values()) {
-    out.push(...rec.commands);
+    for (const c of rec.commands) out.push({ label: pluginT(c.label, undefined, rec.info.id), run: c.run });
   }
   return out;
 }
@@ -167,7 +169,7 @@ export function getPluginMenuItems(menu: PluginMenuTarget): { id: string; label:
     for (const item of rec.menuItems) {
       if (item.menu !== menu) continue;
       const id = `plugin.${rec.info.id}.${item.id}`;
-      const baseLabel = item.labelKey ? pluginT(item.labelKey, item.label || item.labelKey) : pluginT(item.label || item.id);
+      const baseLabel = item.labelKey ? pluginT(item.labelKey, item.label || item.labelKey, rec.info.id) : pluginT(item.label || item.id, undefined, rec.info.id);
       const label = item.icon ? `${item.icon} ${baseLabel}` : baseLabel;
       const norm = normalizeMenuLabel(label);
       if (seenIds.has(id) || (norm && seenLabels.has(norm))) continue;
@@ -190,7 +192,7 @@ export function getPluginToolbarButtons(): { id: string; pluginId: string; title
   const out: { id: string; pluginId: string; title: string; iconSvg: string; order: number; onClick: () => void }[] = [];
   for (const rec of loadedPlugins.values()) {
     for (const btn of rec.toolbarButtons) {
-      const title = btn.titleKey ? pluginT(btn.titleKey, btn.title || btn.titleKey) : pluginT(btn.title || rec.info.name);
+      const title = btn.titleKey ? pluginT(btn.titleKey, btn.title || btn.titleKey, rec.info.id) : pluginT(btn.title || rec.info.name, undefined, rec.info.id);
       out.push({
         id: btn.id,
         pluginId: rec.info.id,
@@ -243,9 +245,9 @@ export function getActivePluginMenuEntries(): { label: string; action: () => voi
   const out: { label: string; action: () => void }[] = [];
   for (const rec of loadedPlugins.values()) {
     const p = rec.info;
-    const modeTag = p.mode === "tab" ? "Tab" : "Docked";
+    const modeTag = p.mode === "tab" ? t("Tab") : t("Docked");
     out.push({
-      label: `${p.icon || "🧩"} ${p.name} (${modeTag})`,
+      label: `${p.icon || "🧩"} ${pluginT(p.name, undefined, p.id)} (${modeTag})`,
       action: () => {
         if (rec.docks.length) openDockPanel(rec.docks[0]);
         else void openNativePlugin(p.id);
@@ -300,7 +302,7 @@ export async function listPluginCatalog(): Promise<CatalogPluginEntry[]> {
 export async function installPluginFromCatalog(pluginId: string): Promise<InstalledPluginInfo> {
   if (isTauri()) {
     const info = await invoke<InstalledPluginInfo>("plugin_install_from_catalog", { pluginId });
-    await reloadAllInstalledPlugins();
+    await reloadSinglePlugin(pluginId);
     return info;
   }
   const cat = await listPluginCatalog();
@@ -384,12 +386,68 @@ async function loadSinglePlugin(info: InstalledPluginInfo): Promise<void> {
     commands: [],
     menuItems: [],
     toolbarButtons: [],
+    langHandlers: [],
   };
+  await loadPluginDict(info.id);
+  const pt = (key: string, fallback?: string) => pluginT(key, fallback, info.id);
+  const storeKey = "hexpad.pluginData." + info.id;
   const hostCtx = getV220Ctx();
   const scopedApi = {
-    apiVersion: "2.5.0",
+    apiVersion: PLUGIN_API_V270,
+    pluginVersion: info.version,
     getLang: () => currentLang(),
-    t: (key: string, fallback?: string) => pluginT(key, fallback),
+    t: pt,
+    tf: (key: string, vars: Record<string, string | number> = {}) => {
+      let out = pt(key);
+      for (const [k, v] of Object.entries(vars)) out = out.split("{" + k + "}").join(String(v));
+      return out;
+    },
+    onLanguageChanged: (fn: (lang: string) => void) => {
+      if (typeof fn !== "function") return () => {};
+      rec.langHandlers.push(fn);
+      return () => { rec.langHandlers = rec.langHandlers.filter(f => f !== fn); };
+    },
+    storage: {
+      get: async <T>(key: string, fallback: T): Promise<T> => {
+        try {
+          const raw = isTauri() ? await invoke<string | null>("plugin_storage_load", { pluginId: info.id }) : localStorage.getItem(storeKey);
+          const obj = raw ? JSON.parse(raw) : {};
+          return key in obj ? obj[key] as T : fallback;
+        } catch { return fallback; }
+      },
+      set: (key: string, value: unknown) => {
+        const run = async () => {
+          const raw = isTauri() ? await invoke<string | null>("plugin_storage_load", { pluginId: info.id }) : localStorage.getItem(storeKey);
+          let obj: Record<string, unknown> = {};
+          try { obj = raw ? JSON.parse(raw) : {}; } catch { obj = {}; }
+          obj[key] = value;
+          const data = JSON.stringify(obj);
+          if (isTauri()) await invoke("plugin_storage_save", { pluginId: info.id, data });
+          else localStorage.setItem(storeKey, data);
+        };
+        const next = (storageQueues.get(info.id) ?? Promise.resolve()).then(run, run);
+        storageQueues.set(info.id, next.catch(() => undefined));
+        return next;
+      },
+    },
+    importText: async (title: string, filters: [string, string[]][] = []) => {
+      if (isTauri()) return await invoke<{ path: string; name: string; text: string } | null>("plugin_import_text", { title, filters });
+      return await new Promise(resolve => {
+        const inp = document.createElement("input");
+        inp.type = "file";
+        inp.onchange = async () => { const f = inp.files?.[0]; resolve(f ? { path: f.name, name: f.name, text: await f.text() } : null); };
+        inp.click();
+      });
+    },
+    exportText: async (title: string, defaultName: string, text: string, filters: [string, string[]][] = []) => {
+      if (isTauri()) return await invoke<string | null>("plugin_export_text", { title, filters, defaultName, text });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
+      a.download = defaultName;
+      a.click();
+      return defaultName;
+    },
+    pickFolder: async () => isTauri() ? await invoke<string | null>("pick_folder", { start: null }) : null,
     pluginId: info.id,
     esc: escHtml,
     escapeHtml: escHtml,
@@ -399,11 +457,11 @@ async function loadSinglePlugin(info: InstalledPluginInfo): Promise<void> {
     openPluginViewTab: (opts: any) => hostCtx?.openPluginViewTab(opts),
     registerDockPanel: (def: DockPanelDef) => {
       rec.docks.push(def.id);
-      registerDockPanel(def);
+      registerDockPanel({ ...def, pluginId: info.id });
     },
     registerView: (def: PluginViewDef) => {
       rec.views.push(def.id);
-      registerView(def);
+      registerView({ ...def, pluginId: info.id });
     },
     registerFileHandler: (
       extsOrDef: string[] | { extensions: string[]; label?: string; labelKey?: string; onOpen: (path: string, group?: number) => Promise<boolean> | boolean },
@@ -449,7 +507,7 @@ async function loadSinglePlugin(info: InstalledPluginInfo): Promise<void> {
       if (!isTauri()) {
         throw new Error("Native plugin helpers require the desktop HexPad app");
       }
-      return await invoke("plugin_invoke_helper", { pluginId: info.id, action, payload });
+      return await invoke("plugin_invoke_helper_async", { pluginId: info.id, action, payload });
     },
     readPluginAsset: async (filename: string): Promise<string> => {
       if (isTauri()) {
@@ -476,6 +534,47 @@ async function loadSinglePlugin(info: InstalledPluginInfo): Promise<void> {
   loadedPlugins.set(info.id, rec);
 }
 
+export const PLUGIN_API_V270 = "2.7.0";
+
+async function loadPluginDict(pluginId: string) {
+  try {
+    let raw: string;
+    if (isTauri()) raw = await invoke<string>("plugin_read_asset", { pluginId, filename: "i18n.json" });
+    else {
+      const r = await fetch(`/official-plugins/${pluginId}/i18n.json`);
+      if (!r.ok) return;
+      raw = await r.text();
+    }
+    registerPluginDict(pluginId, JSON.parse(raw));
+  } catch { /* plugin ships no dictionary */ }
+}
+
+/** Reload just one plugin without touching the others. */
+export async function reloadSinglePlugin(pluginId: string) {
+  const installed = await listInstalledPlugins();
+  unloadPlugin(pluginId);
+  const info = installed.find(p => p.id === pluginId);
+  if (info?.enabled) await loadSinglePlugin(info);
+  onPluginsChangedCb?.();
+}
+
+function semverGt(a: string, b: string): boolean {
+  const p = (v: string) => v.replace(/^v/, "").split("-")[0].split(".").map(n => parseInt(n, 10) || 0);
+  const x = p(a), y = p(b);
+  for (let i = 0; i < 3; i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) > (y[i] ?? 0);
+  return false;
+}
+
+onLanguageChanged(lang => {
+  refreshDocksForLanguage();
+  for (const rec of loadedPlugins.values()) {
+    for (const fn of [...rec.langHandlers]) {
+      try { fn(lang); } catch (e) { console.error(e); }
+    }
+  }
+  if (pmModal && !pmModal.classList.contains("hidden")) void renderPluginManager();
+});
+
 export async function reloadAllInstalledPlugins(): Promise<InstalledPluginInfo[]> {
   for (const id of [...loadedPlugins.keys()]) unloadPlugin(id);
   const installed = await listInstalledPlugins();
@@ -484,7 +583,7 @@ export async function reloadAllInstalledPlugins(): Promise<InstalledPluginInfo[]
     try {
       await loadSinglePlugin(info);
     } catch (e) {
-      getV220Ctx()?.toast(`Failed to load plugin '${info.name}': ${e}`, "error");
+      getV220Ctx()?.toast(tf("Failed to load plugin '{name}': {err}", { name: info.name, err: String(e) }), "error");
     }
   }
   onPluginsChangedCb?.();
@@ -530,7 +629,7 @@ async function renderPluginManager() {
       <div class="modal-head">
         <div>
           <h3 style="margin:0">${t("Plugins & Extensions")}</h3>
-          <div class="v220-muted" style="font-size:11.5px;margin-top:2px">${t("Modular Plugin Ecosystem")} · API v2.5.0 · ${t("Lean Core")} (${installed.length} ${t("Installed").toLowerCase()})</div>
+          <div class="v220-muted" style="font-size:11.5px;margin-top:2px">${t("Modular Plugin Ecosystem")} · API v${PLUGIN_API_V270} · ${t("Lean Core")} (${installed.length} ${t("Installed").toLowerCase()})</div>
         </div>
         <div class="v220-row">
           <button type="button" class="v220-btn" id="pm-import-file">${t("Install from file (.hexpad-plugin)…")}</button>
@@ -545,7 +644,7 @@ async function renderPluginManager() {
         <input id="pm-search" class="v220-inp" style="max-width:240px" placeholder="${t("Search plugins…")}" value="${escHtml(pmSearch)}" />
       </div>
       <div class="v230-pm-body">
-        ${pmActiveTab === "installed" ? renderInstalledList(filtInstalled) : renderCatalogList(filtCatalog)}
+        ${pmActiveTab === "installed" ? renderInstalledList(filtInstalled, catalog) : renderCatalogList(filtCatalog, installed)}
       </div>
     </div>
   `;
@@ -570,7 +669,7 @@ async function renderPluginManager() {
         if (!picked) return;
         const info = await invoke<InstalledPluginInfo>("plugin_install_from_folder_or_file", { path: picked });
         await reloadAllInstalledPlugins();
-        getV220Ctx()?.toast(`Installed plugin: ${info.name}`, "ok");
+        getV220Ctx()?.toast(tf("Installed plugin: {name}", { name: info.name }), "ok");
         pmActiveTab = "installed";
         await renderPluginManager();
       } else {
@@ -595,14 +694,14 @@ async function renderPluginManager() {
           st.installed[m.id] = { info, code: pkg.code || "" };
           saveWebStore(st);
           await reloadAllInstalledPlugins();
-          getV220Ctx()?.toast(`Installed plugin: ${info.name}`, "ok");
+          getV220Ctx()?.toast(tf("Installed plugin: {name}", { name: info.name }), "ok");
           pmActiveTab = "installed";
           await renderPluginManager();
         };
         inp.click();
       }
     } catch (e) {
-      getV220Ctx()?.toast(`Import failed: ${e}`, "error");
+      getV220Ctx()?.toast(tf("Import failed: {err}", { err: String(e) }), "error");
     }
   });
 
@@ -612,11 +711,44 @@ async function renderPluginManager() {
       const id = btn.getAttribute("data-pm-install")!;
       try {
         const info = await installPluginFromCatalog(id);
-        getV220Ctx()?.toast(`Installed & activated "${info.name}"`, "ok");
+        getV220Ctx()?.toast(tf("Installed & activated \"{name}\"", { name: pluginT(info.name) }), "ok");
         await renderPluginManager();
       } catch (e) {
-        getV220Ctx()?.toast(`Install failed: ${e}`, "error");
+        getV220Ctx()?.toast(tf("Install failed: {err}", { err: String(e) }), "error");
       }
+    });
+  });
+
+  pmModal.querySelectorAll("[data-pm-update]").forEach(btn => {
+    btn.addEventListener("click", async () => {
+      const id = btn.getAttribute("data-pm-update")!;
+      try {
+        if (!isTauri()) return;
+        const picked = await invoke<string | null>("plugin_pick_package");
+        if (!picked) return;
+        const info = await invoke<InstalledPluginInfo>("plugin_update_single", { pluginId: id, path: picked });
+        await reloadSinglePlugin(id);
+        getV220Ctx()?.toast(tf("Updated {name} to v{ver}", { name: pluginT(info.name), ver: info.version }), "ok");
+        await renderPluginManager();
+      } catch (e) {
+        getV220Ctx()?.toast(tf("Update failed: {err}", { err: String(e) }), "error");
+      }
+    });
+  });
+  pmModal.querySelectorAll("[data-pm-changelog]").forEach(btn => {
+    btn.addEventListener("click", async () => {
+      const id = btn.getAttribute("data-pm-changelog")!;
+      let text = t("No changelog available.");
+      try {
+        text = isTauri() ? await invoke<string>("plugin_read_asset", { pluginId: id, filename: "CHANGELOG.md" })
+          : await (await fetch(`/official-plugins/${id}/CHANGELOG.md`)).text();
+      } catch { /* none */ }
+      const p = installed.find(x => x.id === id);
+      openPluginWorkspaceModal({
+        id: "changelog", title: `${pluginT(p?.name ?? id)} v${p?.version ?? ""} — ${t("Changelog")}`,
+        width: "min(90vw, 640px)", height: "min(80vh, 520px)",
+        render: host => { host.innerHTML = `<pre class="v270-changelog">${escHtml(text)}</pre>`; },
+      });
     });
   });
 
@@ -636,7 +768,7 @@ async function renderPluginManager() {
       const next = btn.getAttribute("data-pm-next") === "1";
       try {
         await setPluginEnabled(id, next);
-        getV220Ctx()?.toast(`Plugin ${next ? "enabled" : "disabled"}: ${id}`, "info");
+        getV220Ctx()?.toast(next ? tf("Plugin enabled: {id}", { id }) : tf("Plugin disabled: {id}", { id }), "info");
         await renderPluginManager();
       } catch (e) {
         getV220Ctx()?.toast(String(e), "error");
@@ -650,10 +782,10 @@ async function renderPluginManager() {
       const id = btn.getAttribute("data-pm-uninstall")!;
       try {
         await uninstallPlugin(id);
-        getV220Ctx()?.toast(`Uninstalled plugin: ${id}`, "ok");
+        getV220Ctx()?.toast(tf("Uninstalled plugin: {id}", { id }), "ok");
         await renderPluginManager();
       } catch (e) {
-        getV220Ctx()?.toast(`Uninstall failed: ${e}`, "error");
+        getV220Ctx()?.toast(tf("Uninstall failed: {err}", { err: String(e) }), "error");
       }
     });
   });
@@ -665,7 +797,7 @@ async function renderPluginManager() {
   });
 }
 
-function renderInstalledList(items: InstalledPluginInfo[]): string {
+function renderInstalledList(items: InstalledPluginInfo[], catalog: CatalogPluginEntry[]): string {
   if (!items.length) {
     return `
       <div class="v230-pm-empty">
@@ -679,41 +811,43 @@ function renderInstalledList(items: InstalledPluginInfo[]): string {
   return `<div class="v230-pm-grid">${items.map(p => `
     <div class="v230-pm-card" data-plugin-id="${escHtml(p.id)}">
       <div class="v230-pm-card-head">
-        <div class="v230-pm-title"><span>${p.icon || "🧩"}</span> <strong>${escHtml(p.name)}</strong> <span class="v220-muted">v${escHtml(p.version)}</span></div>
+        <div class="v230-pm-title"><span>${p.icon || "🧩"}</span> <strong>${escHtml(pluginT(p.name, undefined, p.id))}</strong> <span class="v230-badge v270-ver">v${escHtml(p.version)}</span></div>
         <div class="v230-pm-badges">
           <span class="v230-badge ${p.enabled ? "ok" : "muted"}">${p.enabled ? t("Active") : t("Disabled")}</span>
           <span class="v230-badge">${p.mode === "tab" ? t("Native Tab") : t("Docked Panel")}</span>
           <span class="v230-badge">${p.kind === "native" ? "Native" : "JS"} · ${humanBytes(p.size_bytes)}</span>
         </div>
       </div>
-      <div class="v230-pm-desc">${escHtml(p.description)}</div>
+      <div class="v230-pm-desc">${escHtml(pluginT(p.description, undefined, p.id))}</div>
       <div class="v230-pm-actions">
         ${p.enabled ? `<button type="button" class="v220-btn v220-btn-primary" data-pm-open="${escHtml(p.id)}">${t("Open")}</button>` : ""}
         <button type="button" class="v220-btn" data-pm-toggle="${escHtml(p.id)}" data-pm-next="${p.enabled ? "0" : "1"}">${p.enabled ? t("Disable") : t("Enable")}</button>
+                ${(() => { const c = catalog.find(x => x.id === p.id); return c && c.available_locally && semverGt(c.version, p.version) ? `<button type="button" class="v220-btn v220-btn-primary" data-pm-install="${escHtml(p.id)}">${escHtml(tf("Update to v{ver}", { ver: c.version }))}</button>` : `<button type="button" class="v220-btn" data-pm-update="${escHtml(p.id)}" title="${escHtml(t("Update this plugin from a package"))}">${t("Update…")}</button>`; })()}
+        <button type="button" class="v220-btn" data-pm-changelog="${escHtml(p.id)}">${t("Changelog")}</button>
         <button type="button" class="v220-btn v230-btn-danger" data-pm-uninstall="${escHtml(p.id)}">${t("Uninstall")}</button>
       </div>
     </div>
   `).join("")}</div>`;
 }
 
-function renderCatalogList(items: CatalogPluginEntry[]): string {
+function renderCatalogList(items: CatalogPluginEntry[], installed: InstalledPluginInfo[]): string {
   if (!items.length) {
-    return `<div class="v230-pm-empty"><strong>${t("Catalog not found alongside HexPad.")}</strong><p class="v220-muted">Use "Install from file (.hexpad-plugin)…" to install any plugin package.</p></div>`;
+    return `<div class="v230-pm-empty"><strong>${t("Catalog not found alongside HexPad.")}</strong><p class="v220-muted">${escHtml(t("Use \"Install from file (.hexpad-plugin)…\" to install any plugin package."))}</p></div>`;
   }
   return `<div class="v230-pm-grid">${items.map(p => `
     <div class="v230-pm-card" data-catalog-id="${escHtml(p.id)}">
       <div class="v230-pm-card-head">
-        <div class="v230-pm-title"><span>${p.icon || "🧩"}</span> <strong>${escHtml(p.name)}</strong> <span class="v220-muted">v${escHtml(p.version)}</span></div>
+        <div class="v230-pm-title"><span>${p.icon || "🧩"}</span> <strong>${escHtml(pluginT(p.name, undefined, p.id))}</strong> <span class="v230-badge v270-ver">v${escHtml(p.version)}</span></div>
         <div class="v230-pm-badges">
           <span class="v230-badge ${p.installed ? (p.enabled ? "ok" : "muted") : "avail"}">${p.installed ? (p.enabled ? t("Installed") : t("Disabled")) : t("Available")}</span>
           <span class="v230-badge">${p.mode === "tab" ? t("Native Tab") : t("Docked Panel")}</span>
           <span class="v230-badge">${p.kind === "native" ? "Native" : "JS"} · ~${p.size_kb >= 1024 ? (p.size_kb / 1024).toFixed(1) + " MB" : p.size_kb + " KB"}</span>
         </div>
       </div>
-      <div class="v230-pm-desc">${escHtml(p.description)}</div>
+      <div class="v230-pm-desc">${escHtml(pluginT(p.description, undefined, p.id))}</div>
       <div class="v230-pm-actions">
         ${p.installed
-          ? `<button type="button" class="v220-btn" data-pm-open="${escHtml(p.id)}">${t("Open")}</button>
+          ? `${(() => { const i = installed.find(x => x.id === p.id); return i && p.available_locally && semverGt(p.version, i.version) ? `<button type="button" class="v220-btn v220-btn-primary" data-pm-install="${escHtml(p.id)}">${escHtml(tf("Update to v{ver}", { ver: p.version }))}</button>` : ""; })()}<button type="button" class="v220-btn" data-pm-open="${escHtml(p.id)}">${t("Open")}</button>
              <button type="button" class="v220-btn v230-btn-danger" data-pm-uninstall="${escHtml(p.id)}">${t("Uninstall")}</button>`
           : `<button type="button" class="v220-btn v220-btn-primary" data-pm-install="${escHtml(p.id)}">${t("Install")}</button>`
         }
@@ -723,5 +857,11 @@ function renderCatalogList(items: CatalogPluginEntry[]): string {
 }
 
 export async function initV230(): Promise<void> {
+  try {
+    const raw = isTauri() ? await invoke<string | null>("plugin_catalog_i18n") : await (await fetch("/official-plugins/catalog-i18n.json")).text();
+    if (raw) registerPluginDict("__catalog", JSON.parse(raw));
+  } catch { /* optional */ }
   await reloadAllInstalledPlugins();
 }
+
+const storageQueues = new Map<string, Promise<void>>();
